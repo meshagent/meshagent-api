@@ -165,15 +165,19 @@ class WebhookServer:
         )
         try:
             req: dict = {}
+            raw_payload: bytes | None = None
 
             if request.headers.get("Meshagent-Webhook", None) is None:
                 if request.headers.get("Content-Type", "").startswith(
                     "application/json"
                 ):
+                    raw_payload = await request.read()
                     req = await request.json()
 
             else:
-                req = json.loads(request.headers.get("Meshagent-Webhook"))
+                webhook_header = request.headers["Meshagent-Webhook"]
+                raw_payload = webhook_header.encode()
+                req = json.loads(webhook_header)
 
             if not isinstance(req, dict):
                 raise web.HTTPBadRequest(reason="invalid request body")
@@ -206,7 +210,16 @@ class WebhookServer:
                 payload = json.dumps(req)
                 hash = hashlib.sha256(payload.encode())
 
-                if hash.hexdigest() != sha256:
+                # Senders sign the selected body/header bytes. Also retain
+                # canonical JSON verification for existing Python callers.
+                raw_hash = (
+                    hashlib.sha256(raw_payload).hexdigest()
+                    if raw_payload is not None
+                    else None
+                )
+                if hash.hexdigest() != sha256 and (
+                    raw_payload is None or raw_hash != sha256
+                ):
                     logger.debug("bad digest")
                     raise web.HTTPUnauthorized(
                         reason="signature does not match payload"
