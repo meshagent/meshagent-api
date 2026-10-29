@@ -2,6 +2,8 @@ import uuid
 from typing import Callable, Any, Optional
 import json
 import re
+from .bounded_regex import RegexLimitError, matching_indices, matching_indices_async
+from ._regex_worker import MAX_ITEMS
 from meshagent.api.schema import MeshSchema, ElementType, ChildProperty
 
 import logging
@@ -309,73 +311,118 @@ class Element(EventEmitter):
         before: int = 0,
         after: int = 0,
     ) -> list["Element"]:
-        flags = re.IGNORECASE if ignore_case else 0
-        regex = re.compile(pattern, flags)
-        return self._grep_regex(regex, before, after)
+        texts: list[str] = []
+        indices = matching_indices(
+            pattern, self._grep_texts(texts), re.IGNORECASE if ignore_case else 0
+        )
+        return self._grep_matches({texts[index] for index in indices}, before, after)
 
-    def _grep_regex(
-        self, regex, before: int, after: int, seen: set[str] | None = None
+    async def grep_async(
+        self,
+        pattern: str,
+        *,
+        ignore_case: bool = False,
+        before: int = 0,
+        after: int = 0,
     ) -> list["Element"]:
-        def value_to_text(value: Any) -> str:
-            if isinstance(value, str):
-                return value
-            if isinstance(value, (dict, list)):
-                return json.dumps(value)
-            return str(value)
+        texts: list[str] = []
+        indices = await matching_indices_async(
+            pattern, self._grep_texts(texts), re.IGNORECASE if ignore_case else 0
+        )
+        return self._grep_matches({texts[index] for index in indices}, before, after)
 
-        def matches(element: "Element") -> bool:
-            if regex.search(element.tag_name):
-                return True
+    @staticmethod
+    def _grep_value_text(value: Any) -> str:
+        if isinstance(value, str):
+            return value
+        if isinstance(value, (dict, list)):
+            return json.dumps(value)
+        return str(value)
 
+    def _grep_texts(self, texts: list[str]):
+        pending = [self]
+        while pending:
+            element = pending.pop()
+            texts.append(element.tag_name)
+            yield element.tag_name
             for name, value in element._data["attributes"].items():
-                if regex.search(name):
-                    return True
-                if value is None:
-                    continue
-                if regex.search(value_to_text(value)):
-                    return True
+                texts.append(name)
+                yield name
+                if value is not None:
+                    text = self._grep_value_text(value)
+                    texts.append(text)
+                    yield text
+            pending.extend(
+                child
+                for child in reversed(element.get_children())
+                if isinstance(child, Element)
+            )
 
+    def _grep_matches(
+        self,
+        matching_texts: set[str],
+        before: int,
+        after: int,
+    ) -> list["Element"]:
+        def matches(element: "Element") -> bool:
+            if element.tag_name in matching_texts:
+                return True
+            for name, value in element._data["attributes"].items():
+                if name in matching_texts:
+                    return True
+                if value is not None and self._grep_value_text(value) in matching_texts:
+                    return True
             return False
 
         def add_element(target: "Element") -> None:
             key = target.id if target.id is not None else f"__obj__{id(target)}"
-            if key in seen_ids:
-                return
-            seen_ids.add(key)
-            results.append(target)
+            if key not in seen_ids:
+                seen_ids.add(key)
+                results.append(target)
 
-        if seen is None:
-            seen_ids: set[str] = set()
-        else:
-            seen_ids = seen
-
+        seen_ids: set[str] = set()
         results: list["Element"] = []
-        if matches(self):
-            if (before > 0 or after > 0) and self.parent is not None:
-                siblings = [
-                    child
-                    for child in self.parent.get_children()
-                    if isinstance(child, Element)
-                ]
-                try:
-                    index = siblings.index(self)
-                except ValueError:
-                    index = -1
-
-                if index >= 0:
-                    start = max(0, index - before)
-                    end = min(len(siblings) - 1, index + after)
-                    for sibling in siblings[start : end + 1]:
-                        add_element(sibling)
+        sibling_windows: dict[int, tuple[list[Element], dict[int, int], int]] = {}
+        pending = [self]
+        while pending:
+            element = pending.pop()
+            if matches(element):
+                if (before > 0 or after > 0) and element.parent is not None:
+                    parent_key = id(element.parent)
+                    if parent_key not in sibling_windows:
+                        children = element.parent.get_children()
+                        # A search rooted at one child can request context outside
+                        # its input subtree; bound that sibling enumeration too.
+                        if len(children) > MAX_ITEMS:
+                            raise RegexLimitError(
+                                "regular expression context limit exceeded"
+                            )
+                        siblings = [
+                            child for child in children if isinstance(child, Element)
+                        ]
+                        positions = {id(child): i for i, child in enumerate(siblings)}
+                        sibling_windows[parent_key] = siblings, positions, -1
+                    siblings, positions, previous_end = sibling_windows[parent_key]
+                    index = positions.get(id(element))
+                    if index is None:
+                        add_element(element)
+                    else:
+                        # Depth-first traversal visits each parent's children in
+                        # order. Context windows therefore move forward, and an
+                        # overlapping prefix has already been emitted.
+                        start = max(0, index - before, previous_end + 1)
+                        end = min(len(siblings) - 1, index + after)
+                        for sibling in siblings[start : end + 1]:
+                            add_element(sibling)
+                        if start <= end:
+                            sibling_windows[parent_key] = siblings, positions, end
                 else:
-                    add_element(self)
-            else:
-                add_element(self)
-
-        for child in self.get_children():
-            if isinstance(child, Element):
-                results.extend(child._grep_regex(regex, before, after, seen_ids))
-
+                    add_element(element)
+            pending.extend(
+                child
+                for child in reversed(element.get_children())
+                if isinstance(child, Element)
+            )
         return results
 
     def to_json(self, include_ids: bool = False) -> dict:

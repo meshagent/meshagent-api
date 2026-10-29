@@ -1,11 +1,96 @@
 import logging
+import pytest
 from jsonschema import validate
 
 from meshagent.api.schema import MeshSchema, ElementType, ChildProperty, ValueProperty
 from meshagent.api.runtime import DocumentRuntime
-from meshagent.api.schema_document import EventEmitter
+from meshagent.api.schema_document import Element, EventEmitter
+from meshagent.api import bounded_regex
+from meshagent.api.bounded_regex import RegexLimitError
 
 logger = logging.getLogger(__name__)
+
+
+@pytest.mark.asyncio
+async def test_element_grep_async_bounds_regex_and_preserves_context(monkeypatch):
+    monkeypatch.setattr(bounded_regex, "_TIMEOUT_SECONDS", 0.25)
+    with DocumentRuntime() as rt:
+        doc = rt.new_document(schema=schema)
+        first = doc.root.append_child("child", attributes={"attr": "before"})
+        second = doc.root.append_child("child", attributes={"attr": "a" * 128 + "!"})
+        last = doc.root.append_child("child", attributes={"attr": "after"})
+        with pytest.raises(RegexLimitError, match="time limit"):
+            await doc.root.grep_async(r"(a+)+$")
+        with pytest.raises(RegexLimitError, match="time limit"):
+            doc.root.grep(r"(a+)+$")
+        assert await doc.root.grep_async("!$", before=1, after=1) == [
+            first,
+            second,
+            last,
+        ]
+
+
+@pytest.mark.asyncio
+async def test_element_grep_context_does_not_rescan_siblings(monkeypatch):
+    with DocumentRuntime() as rt:
+        doc = rt.new_document(
+            schema=schema,
+            json={"root": {"children": [{"child": {"attr": "hit"}}] * 1000}},
+        )
+        children = list(doc.root.get_children())
+        calls = 0
+        get_children = Element.get_children
+
+        def counted_children(element):
+            nonlocal calls
+            if element is doc.root:
+                calls += 1
+            return get_children(element)
+
+        monkeypatch.setattr(Element, "get_children", counted_children)
+        assert await doc.root.grep_async("hit", before=1000, after=1000) == children
+        assert calls <= 3
+
+
+def test_element_grep_overlapping_context_preserves_nested_traversal_order():
+    nested_schema = MeshSchema(
+        root_tag_name="child",
+        elements=[
+            ElementType(
+                tag_name="child",
+                description="",
+                properties=[
+                    ValueProperty(name="attr", description="", type="string"),
+                    ChildProperty(
+                        name="children", description="", child_tag_names=["child"]
+                    ),
+                ],
+            )
+        ],
+    )
+    with DocumentRuntime() as rt:
+        doc = rt.new_document(schema=nested_schema)
+        first = doc.root.append_child("child", {"attr": "hit"})
+        first_leaf = first.append_child("child", {"attr": "no"})
+        second_leaf = first.append_child("child", {"attr": "hit"})
+        second = doc.root.append_child("child", {"attr": "no"})
+        third_leaf = second.append_child("child", {"attr": "hit"})
+        third = doc.root.append_child("child", {"attr": "hit"})
+        third.append_child("child", {"attr": "no"})
+        assert doc.root.grep("hit", before=1, after=1) == [
+            first,
+            second,
+            first_leaf,
+            second_leaf,
+            third_leaf,
+            third,
+        ]
+        assert first.grep("hit", before=1, after=1) == [
+            first,
+            second,
+            first_leaf,
+            second_leaf,
+        ]
 
 
 def test_event_emitter_matches_python_handler_list_semantics():
