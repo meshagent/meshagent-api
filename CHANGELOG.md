@@ -40,6 +40,7 @@
 - Added OpenAI Decisions API support to the Python LLM proxy, with endpoint allowlisting, request forwarding, successful-response usage tracking, and Decisions-specific input-only pricing.
 
 ## [Unreleased]
+- Restored private base-image builds without client changes: repository tokens requesting pull automatically include exact pull grants for all repositories the caller can access in the selected project. Push remains limited to the selected output repository; inventory-only visibility does not grant image access.
 - Files uploads now accept an optional `if_match` ETag for conditional replacement; use `stat()` to read the current ETag.
 - WebSocket download URL creation now requires both read and explicit presign permission. Legacy storage grants do not delegate public URLs; use authenticated downloads or an explicit file policy. OAuth participant tokens retain file-action scopes and IAM path exclusions.
 - Participant storage grants now carry typed file policies, with separate actions, excluded subtrees, ordered read-only rules, and path-component matching. Policies survive signed-token round trips.
