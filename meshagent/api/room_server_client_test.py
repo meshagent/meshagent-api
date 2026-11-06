@@ -3575,6 +3575,50 @@ async def test_datasets_client_validates_list_tables_and_inspect_responses() -> 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "tables",
+    [
+        [],
+        [
+            room_server_client.SqlTableReference(
+                name="records", namespace=["team"], branch="feature"
+            )
+        ],
+    ],
+)
+async def test_datasets_read_only_sql_uses_distinct_endpoint_and_explicit_tables(
+    tables,
+):
+    class Room:
+        async def invoke(self, **kwargs):
+            assert kwargs["toolkit"] == "dataset"
+            assert kwargs["tool"] == "open_read_only_sql_query"
+            content = kwargs["input"]
+            assert isinstance(content, BinaryContent)
+            assert content.headers["tables"] == [table.model_dump() for table in tables]
+            assert content.headers["namespace"] == ["team"]
+            assert room_server_client._table_from_arrow_ipc(
+                content.data
+            ).to_pylist() == [{"id": 1}]
+            return BinaryContent(
+                headers={"kind": "query", "query_id": "q1"},
+                data=room_server_client._schema_to_arrow_ipc(
+                    pa.schema([("id", pa.int64())])
+                ),
+            )
+
+    client = DatasetsClient(room=Room())
+    result = await client.open_read_only_sql_query(
+        query="SELECT $id AS id",
+        tables=tables,
+        namespace=["team"],
+        params=pa.table({"id": [1]}),
+    )
+    assert result.query_id == "q1"
+    assert result.schema == pa.schema([("id", pa.int64())])
+
+
+@pytest.mark.asyncio
 async def test_datasets_client_uses_room_invoke_for_commands() -> None:
     inspect_schema = pa.schema(
         [
