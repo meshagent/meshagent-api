@@ -40,6 +40,7 @@
 - Added OpenAI Decisions API support to the Python LLM proxy, with endpoint allowlisting, request forwarding, successful-response usage tracking, and Decisions-specific input-only pricing.
 
 ## [Unreleased]
+- Added `room.queues.create_webhook(name=...)` and `QueueWebhook` to obtain a public callback URL and expiring, send-only token for one queue using an authenticated room connection. Requires an updated router with a public HTTPS API URL; source expiry and revocation bindings are retained.
 - Files uploads now accept an optional `if_match` ETag for conditional replacement; use `stat()` to read the current ETag.
 - WebSocket download URL creation now requires both read and explicit presign permission. Legacy storage grants do not delegate public URLs; use authenticated downloads or an explicit file policy. OAuth participant tokens retain file-action scopes and IAM path exclusions.
 - Participant storage grants now carry typed file policies, with separate actions, excluded subtrees, ordered read-only rules, and path-component matching. Policies survive signed-token round trips.
