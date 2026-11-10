@@ -1352,9 +1352,9 @@ class Meshagent:
         msg = f"Status={resp.status}, body={body}"
 
         if resp.status == 404:
-            raise NotFoundError(msg)
+            raise NotFoundError(msg, status_code=resp.status)
         if resp.status == 403:
-            raise PermissionDeniedError(msg)
+            raise PermissionDeniedError(msg, status_code=resp.status)
         if resp.status == 409:
             raise ConflictError(msg)
         if resp.status == 423:
@@ -1374,7 +1374,7 @@ class Meshagent:
         if resp.status >= 500:
             raise ServerError(msg)
 
-        raise RoomException(msg)
+        raise RoomException(msg, status_code=resp.status)
 
     async def _ensure_success(
         self, resp: aiohttp.ClientResponse, *, action: str

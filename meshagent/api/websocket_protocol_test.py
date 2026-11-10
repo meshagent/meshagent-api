@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 
 import aiohttp
@@ -13,6 +14,106 @@ from meshagent.api.websocket_protocol import (
 )
 
 websocket_protocol_module = importlib.import_module("meshagent.api.websocket_protocol")
+
+
+@pytest.mark.asyncio
+async def test_token_provider_is_called_for_each_connection_without_stale_fallback():
+    from meshagent.api.room_server_client import RoomException
+
+    session = _FakeSession()
+    issued = 0
+
+    async def authorize():
+        nonlocal issued
+        issued += 1
+        if issued == 3:
+            raise RoomException("access revoked", status_code=403)
+        return f"fresh-{issued}"
+
+    factory = WebSocketClientProtocol(
+        url="ws://example.test/room",
+        token="expired",
+        session=session,
+        token_provider=authorize,
+    ).create_factory()
+    for token in ("fresh-1", "fresh-2"):
+        protocol = factory()
+        with pytest.raises(RuntimeError, match="websocket failed"):
+            await protocol.__aenter__()
+        assert protocol.token == token
+        assert session.ws_connect_calls[-1][1] == {"Authorization": f"Bearer {token}"}
+
+    protocol = factory()
+    with pytest.raises(RoomException, match="access revoked"):
+        await protocol.__aenter__()
+    assert protocol.token is None
+    assert len(session.ws_connect_calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_cancelling_token_provider_does_not_connect():
+    started = asyncio.Event()
+    session = _FakeSession()
+
+    async def authorize():
+        started.set()
+        await asyncio.Future()
+
+    protocol = WebSocketClientProtocol(
+        url="ws://example.test/room",
+        token="expired",
+        session=session,
+        token_provider=authorize,
+    )
+    task = asyncio.create_task(protocol.__aenter__())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert protocol.token is None
+    assert not session.ws_connect_calls
+
+
+@pytest.mark.asyncio
+async def test_revoked_issuer_stops_room_retries():
+    from meshagent.api.room_server_client import RoomClient, RoomException
+
+    issued = 0
+
+    async def authorize():
+        nonlocal issued
+        issued += 1
+        raise RoomException("issuer denied access", status_code=401)
+
+    factory = WebSocketClientProtocol(
+        url="ws://127.0.0.1:1", token="expired", token_provider=authorize
+    ).create_factory()
+    with pytest.raises(Exception, match="issuer denied access"):
+        async with asyncio.timeout(2):
+            async with RoomClient(protocol_factory=factory):
+                pytest.fail("revoked credentials connected")
+    assert issued == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("token", ["", "  ", None])
+async def test_token_provider_rejects_empty_credentials(token):
+    from meshagent.api.room_server_client import RoomException
+
+    async def authorize():
+        return token
+
+    session = _FakeSession()
+    protocol = WebSocketClientProtocol(
+        url="ws://example.test/room",
+        token="expired",
+        session=session,
+        token_provider=authorize,
+    )
+    with pytest.raises(RoomException, match="non-empty token"):
+        await protocol.__aenter__()
+    assert protocol.token is None
+    assert not session.ws_connect_calls
 
 
 class _FailingWebsocketContext:

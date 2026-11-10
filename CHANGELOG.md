@@ -40,6 +40,7 @@
 - Added OpenAI Decisions API support to the Python LLM proxy, with endpoint allowlisting, request forwarding, successful-response usage tracking, and Decisions-specific input-only pricing.
 
 ## [Unreleased]
+- Added an async participant-token provider for room reconnects, with fail-closed renewal and issuer HTTP status diagnostics.
 - Files uploads now accept an optional `if_match` ETag for conditional replacement; use `stat()` to read the current ETag.
 - WebSocket download URL creation now requires both read and explicit presign permission. Legacy storage grants do not delegate public URLs; use authenticated downloads or an explicit file policy. OAuth participant tokens retain file-action scopes and IAM path exclusions.
 - Participant storage grants now carry typed file policies, with separate actions, excluded subtrees, ordered read-only rules, and path-component matching. Policies survive signed-token round trips.

@@ -1201,7 +1201,18 @@ class RoomClient:
     def _non_retryable_connect_failure(
         self, *, ex: Exception
     ) -> _ProtocolRetryResult | None:
-        if isinstance(ex, aiohttp.ClientResponseError) and ex.status in (403, 404, 423):
+        if isinstance(ex, RoomException) and ex.status_code in (401, 403, 404, 423):
+            return _ProtocolRetryResult(
+                connected=False,
+                close_kind=ProtocolCloseKind.ERROR,
+                close_reason=str(ex),
+            )
+        if isinstance(ex, aiohttp.ClientResponseError) and ex.status in (
+            401,
+            403,
+            404,
+            423,
+        ):
             close_reason = f"websocket connect failed with status {ex.status}"
             if ex.status == 423:
                 close_reason = f"{close_reason}: This room is currently disabled."
