@@ -54,7 +54,7 @@ from meshagent.api.runtime import runtime, RuntimeDocument
 from meshagent.api.schema import MeshSchema
 from meshagent.api.messaging import MessageProtocolError, pack_message, unpack_message
 from meshagent.api.mime_types import guess_mime_type
-from meshagent.api.participant import Participant
+from meshagent.api.participant import AuthenticatedIdentity, Participant
 from meshagent.api.chan import Chan
 from meshagent.api.messaging import (
     unpack_content,
@@ -601,6 +601,8 @@ class RemoteParticipant(Participant):
         role: Optional[str] = None,
         attributes: Optional[dict] = None,
         online: bool | None = None,
+        authenticated_identity: AuthenticatedIdentity | None = None,
+        authenticated_room_name: str | None = None,
     ):
         if attributes is None:
             attributes = {}
@@ -611,7 +613,12 @@ class RemoteParticipant(Participant):
         self._role = role
         self._online = online
 
-        super().__init__(id=id, attributes=attributes)
+        super().__init__(
+            id=id,
+            attributes=attributes,
+            authenticated_identity=authenticated_identity,
+            authenticated_room_name=authenticated_room_name,
+        )
 
     def set_attribute(self, name: str, value):
         raise ("You can't set the attributes of another participant")
@@ -5403,12 +5410,33 @@ class MessagingClient:
         except RoomException as ex:
             raise self.room._coerce_message_send_error(ex) from ex
 
+    @staticmethod
+    def _participant_from_presence(data: dict) -> RemoteParticipant:
+        # Only server-owned presence messages supply this metadata. Attribute
+        # updates and application messages cannot change authenticated identity.
+        identity = None
+        room_name = data.get("authenticated_room_name")
+        if isinstance(room_name, str) and room_name.strip():
+            raw_identity = data.get("authenticated_identity")
+            if raw_identity is not None:
+                try:
+                    identity = AuthenticatedIdentity.model_validate(raw_identity)
+                except ValidationError:
+                    logger.warning(
+                        "ignoring invalid participant authentication metadata"
+                    )
+        return RemoteParticipant(
+            id=data["id"],
+            role=data["role"],
+            online=True,
+            attributes=data["attributes"],
+            authenticated_identity=identity,
+            authenticated_room_name=room_name if identity is not None else None,
+        )
+
     def _on_participant_enabled(self, message: RoomMessage):
         data = message.message
-        participant = RemoteParticipant(id=data["id"], role=data["role"], online=True)
-
-        for k, v in data["attributes"].items():
-            participant._attributes[k] = v
+        participant = self._participant_from_presence(data)
 
         self._participants[data["id"]] = participant
 
@@ -5429,12 +5457,7 @@ class MessagingClient:
         self._enable_in_flight = False
         self._participants.clear()
         for data in message.message["participants"]:
-            participant = RemoteParticipant(
-                id=data["id"], role=data["role"], online=True
-            )
-
-            for k, v in data["attributes"].items():
-                participant._attributes[k] = v
+            participant = self._participant_from_presence(data)
 
             self._participants[data["id"]] = participant
 
