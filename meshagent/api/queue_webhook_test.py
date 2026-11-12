@@ -7,6 +7,35 @@ from meshagent.api import RoomClient, RoomException, WebSocketClientProtocol
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source_ttl", [None, 7200])
+async def test_queue_webhook_exchange_accepts_source_expiry_or_none(source_ttl):
+    expires_at = int(time.time()) + source_ttl if source_ttl is not None else None
+
+    async def exchange(request):
+        assert request.headers["Authorization"] == "Bearer ambient-secret"
+        return web.json_response(
+            {
+                "url": "https://public.test/queue",
+                "token": "dedicated",
+                "expires_at": expires_at,
+            }
+        )
+
+    app = web.Application()
+    app.router.add_post("/rooms/room/queues/pages/webhook", exchange)
+    async with TestServer(app) as server:
+        room = RoomClient(
+            protocol_factory=WebSocketClientProtocol(
+                url=str(server.make_url("/rooms/room")), token="ambient-secret"
+            ).create_factory()
+        )
+        room._room_name = "room"
+        webhook = await room.queues.create_webhook(name="pages")
+        assert webhook.expires_at == expires_at
+        assert webhook.token == "dedicated"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "case",
     [

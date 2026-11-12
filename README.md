@@ -51,9 +51,10 @@ headers = {"Authorization": "Bearer " + callback.token}
 
 The router checks existing queue-send permission and supplies a public HTTPS URL
 from its configured `MESHAGENT_API_URL`. The token permits sending to this queue
-only, retains applicable revocation bindings, and expires within one hour or at
-the source credential's expiry, whichever comes first. `callback.expires_at` is a
-Unix timestamp. Delayed delivery after expiry is rejected; obtaining a new token
+only, retains applicable revocation bindings, and inherits the source credential's
+expiry. When the source has no expiration, the callback token has none either.
+`callback.expires_at` is a Unix timestamp, or `None` when there is no expiration.
+Delayed delivery after expiry is rejected; obtaining a new token
 does not update one already held by an external service. Automatic setup requires
 a bearer-authenticated room router connection and an updated router. The hosting
 token is never forwarded to the external service.

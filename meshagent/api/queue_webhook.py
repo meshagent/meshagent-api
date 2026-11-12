@@ -35,13 +35,13 @@ def validate_queue_webhook_url(url: str) -> str:
 
 
 class QueueWebhook(BaseModel):
-    """A server-issued callback URL and bounded, queue-send-only credential."""
+    """A queue-send-only credential with the source token's optional expiry."""
 
     model_config = ConfigDict(extra="forbid")
 
     url: str
     token: str = Field(repr=False)
-    expires_at: int = Field(strict=True, gt=0)
+    expires_at: int | None = Field(default=None, strict=True, gt=0)
 
     _validate_url = field_validator("url")(validate_queue_webhook_url)
 

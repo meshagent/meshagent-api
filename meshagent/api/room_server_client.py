@@ -4513,7 +4513,9 @@ class QueuesClient:
                 webhook = QueueWebhook.model_validate(await response.json())
             except (ValueError, aiohttp.ContentTypeError) as exc:
                 raise RoomException("Invalid queue webhook setup response") from exc
-        if webhook.token == token or webhook.expires_at <= time.time():
+        if webhook.token == token or (
+            webhook.expires_at is not None and webhook.expires_at <= time.time()
+        ):
             raise RoomException("Router returned an invalid queue webhook credential")
         return webhook
 
