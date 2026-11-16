@@ -2850,3 +2850,47 @@ async def test_sysadmin_profile_access_denials_are_raised():
     client = Meshagent(base_url="http://example.test", token="token", session=session)
     with pytest.raises(PermissionDeniedError):
         await client.get_sysadmin_user_profile("user-1")
+
+
+@pytest.mark.asyncio
+async def test_oauth_service_account_field_round_trip_and_omission():
+    session = _FakeSession(
+        [
+            _FakeResponse(
+                status=200,
+                payload={
+                    "client": {
+                        "client_id": "client",
+                        "project_id": "project",
+                        "grant_types": ["client_credentials"],
+                        "response_types": [],
+                        "redirect_uris": [],
+                        "scope": "rooms:read",
+                        "metadata": {},
+                        "service_account_id": "service",
+                    }
+                },
+            ),
+            _FakeResponse(status=200, payload={"ok": True}),
+            _FakeResponse(status=200, payload={"ok": True}),
+        ]
+    )
+    client = Meshagent(base_url="http://example.test", token="token", session=session)
+    created = await client.create_oauth_client(
+        project_id="project",
+        grant_types=["client_credentials"],
+        response_types=[],
+        redirect_uris=[],
+        scope="rooms:read",
+        service_account_id="service",
+    )
+    assert created.service_account_id == "service"
+    assert session.calls[-1][2]["service_account_id"] == "service"
+    await client.update_oauth_client(
+        project_id="project", client_id="client", metadata={"name": "Renamed"}
+    )
+    assert "service_account_id" not in session.calls[-1][2]
+    await client.update_oauth_client(
+        project_id="project", client_id="client", service_account_id="other"
+    )
+    assert session.calls[-1][2]["service_account_id"] == "other"

@@ -84,6 +84,9 @@ class OAuthClient(BaseModel):
     project_id: str
     metadata: dict[str, str]
     official: bool = False
+    service_account_id: str | None = None
+    # Internal concurrency guard; never emitted in the public API payload.
+    machine_token_version: int = Field(default=0, exclude=True)
 
 
 class OAuthTokenResponse(BaseModel):
@@ -5468,6 +5471,7 @@ class Meshagent:
         scope: str,
         metadata: Optional[Dict[str, Any]] = None,
         official: bool = False,
+        service_account_id: str | None = None,
     ) -> OAuthClient:
         """
         POST /accounts/projects/{project_id}/oauth/clients
@@ -5483,6 +5487,8 @@ class Meshagent:
             "metadata": metadata or {},
             "official": official,
         }
+        if service_account_id is not None:
+            payload["service_account_id"] = service_account_id
         async with self._session.post(
             url, headers=self._get_headers(), json=payload
         ) as resp:
@@ -5507,6 +5513,7 @@ class Meshagent:
         scope: Optional[str] = None,
         metadata: Optional[Dict[str, Any]] = None,
         official: Optional[bool] = None,
+        service_account_id: str | None = None,
     ) -> Dict[str, Any]:
         """
         PUT /accounts/projects/{project_id}/oauth/clients/{client_id}
@@ -5529,6 +5536,8 @@ class Meshagent:
             body["metadata"] = metadata
         if official is not None:
             body["official"] = official
+        if service_account_id is not None:
+            body["service_account_id"] = service_account_id
 
         async with self._session.put(
             url, headers=self._get_headers(), json=body
