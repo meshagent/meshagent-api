@@ -109,9 +109,15 @@ async def backup(
     inputs = _TransferInput(database, namespace)
     digest = hashlib.sha256()
     size = 0
+    http = client._backend
+    http_responses = None
     try:
-        responses = await client._invoke_stream(operation="backup", input=inputs)
-        inputs.request_next()
+        if http is None:
+            responses = await client._invoke_stream(operation="backup", input=inputs)
+            inputs.request_next()
+        else:
+            http_responses = http.backup(database=database, namespace=namespace)
+            responses = http_responses
         async for response in responses:
             chunk = _binary(response)
             if chunk.headers.get("kind") == "complete":
@@ -127,10 +133,13 @@ async def backup(
             digest.update(chunk.data)
             size += len(chunk.data)
             yield chunk.data
-            inputs.request_next()
+            if http is None:
+                inputs.request_next()
         raise RoomException("SQLite backup interrupted before completion")
     finally:
         inputs.close()
+        if http_responses is not None:
+            await http_responses.aclose()
 
 
 async def restore(
@@ -141,6 +150,23 @@ async def restore(
 ) -> None:
     inputs = _TransferInput(database, namespace, source)
     try:
+        if client._backend is not None:
+            try:
+                chunk = await client._backend.restore(
+                    database=database,
+                    namespace=namespace,
+                    input=inputs,
+                    request_next=inputs.request_next,
+                )
+            except Exception:
+                if inputs.error is not None:
+                    raise inputs.error
+                raise
+            if inputs.complete is None or _complete(chunk) != inputs.complete:
+                raise RoomException(
+                    "SQLite restore acknowledgement does not match upload"
+                )
+            return
         responses = await client._invoke_stream(operation="restore", input=inputs)
         async for response in responses:
             if inputs.error is not None:
