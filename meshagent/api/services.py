@@ -259,9 +259,12 @@ class ServiceHost:
                     arguments=event.arguments,
                 )
 
+        webhook_secret = self.webhook_secret
+        if webhook_secret is None:
+            webhook_secret = os.getenv("MESHAGENT_WEBHOOK_SECRET")
         host = ServiceWebhookServer(
-            webhook_secret=self.webhook_secret,
-            validate_webhook_secret=self.webhook_secret is not None,
+            webhook_secret=webhook_secret,
+            validate_webhook_secret=webhook_secret is not None,
             path=p.path,
             app=self._app,
         )
