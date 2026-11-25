@@ -14,7 +14,14 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from meshagent.api.room_server_client import RoomDisabledError, RoomException
+from meshagent.api.error_codes import ErrorCode
+from meshagent.api.room_server_client import (
+    DatasetsClient,
+    RoomDisabledError,
+    RoomException,
+    SqliteClient,
+)
+from meshagent.api.room_data import RoomDataClientFactory
 from meshagent.api.participant_token import ApiScope, ParticipantToken
 from meshagent.api.files import FILE_RELATIONS, FileRole, FilesClient
 from meshagent.api.helpers import is_valid_room_name, meshagent_base_url
@@ -68,6 +75,17 @@ class ConflictError(RoomException):
 
 class ValidationErrorResponse(RoomException):
     """400 – invalid request payload."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 400,
+        code: int | None = ErrorCode.INVALID_REQUEST,
+        error_code: str | None = None,
+    ):
+        super().__init__(message, status_code=status_code, code=code)
+        self.error_code = error_code
 
 
 class ServerError(RoomException):
@@ -1289,6 +1307,22 @@ class _ListScheduledTaskRunsResponse(BaseModel):
     runs: List[ScheduledTaskRun]
 
 
+class RoomToolkitToolDescription(BaseModel):
+    name: str
+    description: str
+    input_schema: dict[str, JsonValue]
+
+
+class RoomToolkitDescription(BaseModel):
+    name: str
+    description: str
+    tools: list[RoomToolkitToolDescription]
+
+
+class _RoomToolkitsResponse(BaseModel):
+    toolkits: list[RoomToolkitDescription]
+
+
 class Meshagent:
     """
     A simple asynchronous client to interact with the accounts routes.
@@ -1313,6 +1347,12 @@ class Meshagent:
         self._session_external = session is not None
         self._session = session or new_client_session()
         self.files = FilesClient(self)
+        self.datasets = RoomDataClientFactory(
+            self, lambda backend: DatasetsClient(backend=backend)
+        )
+        self.sqlite = RoomDataClientFactory(
+            self, lambda backend: SqliteClient(backend=backend)
+        )
 
     async def close(self):
         if not self._session_external and not self._session.closed:
@@ -1370,6 +1410,15 @@ class Meshagent:
                 else "This room is currently disabled."
             )
         if resp.status == 400:
+            try:
+                payload = json.loads(body)
+            except ValueError:
+                payload = None
+            error = payload.get("error") if isinstance(payload, dict) else None
+            if isinstance(error, dict):
+                code, message = error.get("code"), error.get("message")
+                if isinstance(code, str) and isinstance(message, str) and message:
+                    raise ValidationErrorResponse(message, error_code=code)
             raise ValidationErrorResponse(msg)
         if resp.status >= 500:
             raise ServerError(msg)
@@ -1411,6 +1460,66 @@ class Meshagent:
         ) as resp:
             await self._raise_for_status(resp)
             return await self._read_model(resp, MeshagentDeploymentConfig)
+
+    def _room_toolkits_url(self, project_id: str, room_name: str) -> str:
+        return (
+            f"{self.base_url}/projects/{quote(project_id, safe='')}/rooms/"
+            f"{quote(room_name, safe='')}/toolkits"
+        )
+
+    async def list_room_toolkits(
+        self, *, project_id: str, room_name: str, participant_token: str
+    ) -> list[RoomToolkitDescription]:
+        """Discover deployed room toolkits without connecting to the room."""
+        async with self._session.get(
+            self._room_toolkits_url(project_id, room_name),
+            headers={
+                **self._get_headers(),
+                "Authorization": f"Bearer {participant_token}",
+            },
+            allow_redirects=False,
+        ) as response:
+            if response.status == 403:
+                raise RoomException(
+                    "Permission denied",
+                    status_code=403,
+                    code=ErrorCode.PERMISSION_DENIED,
+                )
+            await self._raise_for_status(response)
+            return (await self._read_model(response, _RoomToolkitsResponse)).toolkits
+
+    async def invoke_room_toolkit(
+        self,
+        *,
+        project_id: str,
+        room_name: str,
+        participant_token: str,
+        toolkit: str,
+        tool: str,
+        arguments: dict[str, JsonValue],
+    ) -> JsonValue:
+        """Run a deployed room tool over HTTP and return its JSON result."""
+        url = (
+            f"{self._room_toolkits_url(project_id, room_name)}/"
+            f"{quote(toolkit, safe='')}/tools/{quote(tool, safe='')}"
+        )
+        async with self._session.post(
+            url,
+            headers={
+                **self._get_headers(),
+                "Authorization": f"Bearer {participant_token}",
+            },
+            json=arguments,
+            allow_redirects=False,
+        ) as response:
+            if response.status == 403:
+                raise RoomException(
+                    "Permission denied",
+                    status_code=403,
+                    code=ErrorCode.PERMISSION_DENIED,
+                )
+            await self._raise_for_status(response)
+            return await response.json()
 
     async def upload(self, *, project_id: str, path: str, data: bytes) -> None:
         """Upload a file to project storage.
@@ -2413,6 +2522,23 @@ class Meshagent:
             await self._raise_for_status(resp)
             data = await resp.json()
             return data.get("events", [])
+
+    async def list_service_telemetry(
+        self,
+        *,
+        project_id: str,
+        service_id: str,
+        signal: Literal["logs", "traces", "metrics"],
+        room_name: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Read OpenTelemetry records for a deployed service."""
+        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}"
+        if room_name is not None:
+            url += f"/rooms/{quote(room_name, safe='')}"
+        url += f"/services/{quote(service_id, safe='')}/telemetry/{signal}"
+        async with self._session.get(url, headers=self._get_headers()) as response:
+            await self._raise_for_status(response)
+            return (await response.json())[signal]
 
     async def terminate(self, project_id: str, session_id: str) -> None:
         """
