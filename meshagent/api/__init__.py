@@ -61,6 +61,18 @@ from .client import (
     RoomToolkitDescription,
     RoomToolkitToolDescription,
 )
+from .mailboxes import (
+    MailAddress,
+    MailAttachment,
+    MailContent,
+    MailMessageSubmission,
+    MailPersonalization,
+    MailSendRequest,
+    MailSubmission,
+    MailboxClient,
+    MailboxesClient,
+    ProjectMailboxesClient,
+)
 from .files import (
     FileAction,
     FilePathRule,
@@ -142,6 +154,16 @@ from .mime_types import guess_mime_type
 from .http import MeshagentConsistency
 
 __all__ = [
+    "MailAddress",
+    "MailAttachment",
+    "MailContent",
+    "MailMessageSubmission",
+    "MailPersonalization",
+    "MailSendRequest",
+    "MailSubmission",
+    "MailboxClient",
+    "MailboxesClient",
+    "ProjectMailboxesClient",
     "FileLocation",
     "FileAction",
     "FilePathRule",

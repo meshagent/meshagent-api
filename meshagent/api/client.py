@@ -3,7 +3,7 @@ import base64
 import json
 import re
 from urllib.parse import quote, urlsplit, urlunsplit
-from typing import Any, Dict, List, Optional, Literal, TypeVar
+from typing import Any, Dict, List, Optional, Literal, Self, TypeVar
 from pydantic import (
     BaseModel,
     ValidationError,
@@ -22,6 +22,7 @@ from meshagent.api.room_server_client import (
     SqliteClient,
 )
 from meshagent.api.room_data import RoomDataClientFactory
+from meshagent.api.mailboxes import MailboxesClient, MailSendRequest, MailSubmission
 from meshagent.api.participant_token import ApiScope, ParticipantToken
 from meshagent.api.files import FILE_RELATIONS, FileRole, FilesClient
 from meshagent.api.helpers import is_valid_room_name, meshagent_base_url
@@ -238,6 +239,7 @@ AccessResourceType = Literal[
     "repository",
     "feed",
     "secret",
+    "mailbox",
     "service_account",
     "custom_domain",
 ]
@@ -304,6 +306,7 @@ ProjectSettingsDocumentName = Literal[
 ]
 FeedRole = Literal["reader", "subscriber", "publisher", "manager"]
 SecretRole = Literal["use_proxy"]
+MailboxRole = Literal["owner", "sender"]
 ServiceAccountRole = Literal[
     "run_service_as",
     "secret_accessor",
@@ -317,6 +320,7 @@ AccessRole = (
     | RoomRole
     | FeedRole
     | SecretRole
+    | MailboxRole
     | ServiceAccountRole
     | CustomDomainRole
     | FileRole
@@ -821,19 +825,25 @@ class _SecretVersionValueResponse(BaseModel):
     value_base64: str
 
 
-class _CreateMailboxRequest(BaseModel):
-    room: str
-    queue: str
-    address: str
-    public: bool
-    annotations: Optional[dict[str, str]] = None
-
-
 class _UpdateMailboxRequest(BaseModel):
-    room: str
-    queue: str
-    public: bool
+    room: str | None
+    queue: str | None
+    public: bool = False
     annotations: Optional[dict[str, str]] = None
+
+    @model_validator(mode="after")
+    def validate_inbound_route(self) -> Self:
+        if (self.room is None) != (self.queue is None):
+            raise ValueError("room and queue must be provided together")
+        if self.public and self.room is None:
+            raise ValueError("public requires an inbound room and queue")
+        return self
+
+
+class _CreateMailboxRequest(_UpdateMailboxRequest):
+    address: str
+    room: str | None = None
+    queue: str | None = None
 
 
 class Mailbox(BaseModel):
@@ -843,6 +853,7 @@ class Mailbox(BaseModel):
     """
 
     address: str
+    id: str | None = None
     room: str
     room_id: Optional[str] = None
     queue: str
@@ -1347,6 +1358,7 @@ class Meshagent:
         self._session_external = session is not None
         self._session = session or new_client_session()
         self.files = FilesClient(self)
+        self.mailboxes = MailboxesClient(self)
         self.datasets = RoomDataClientFactory(
             self, lambda backend: DatasetsClient(backend=backend)
         )
@@ -2595,8 +2607,8 @@ class Meshagent:
         *,
         project_id: str,
         address: str,
-        room: str,
-        queue: str,
+        room: str | None = None,
+        queue: str | None = None,
         public: bool = False,
         annotations: Optional[dict[str, str]] = None,
     ) -> None:
@@ -2623,8 +2635,8 @@ class Meshagent:
         *,
         project_id: str,
         address: str,
-        room: str,
-        queue: str,
+        room: str | None,
+        queue: str | None,
         public: bool = False,
         annotations: Optional[dict[str, str]] = None,
     ) -> None:
@@ -2760,6 +2772,22 @@ class Meshagent:
         url = f"{self.base_url}/accounts/projects/{project_id}/mailboxes/{address}"
         async with self._session.delete(url, headers=self._get_headers()) as resp:
             await self._raise_for_status(resp)
+
+    async def send_from_mailbox(
+        self, *, project_id: str, address: str, request: MailSendRequest
+    ) -> MailSubmission:
+        url = (
+            f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/mailboxes/"
+            f"{quote(address, safe='')}/send"
+        )
+        async with self._session.post(
+            url,
+            headers=self._get_headers(),
+            json=request.model_dump(mode="json", by_alias=True, exclude_none=True),
+            allow_redirects=False,
+        ) as response:
+            await self._raise_for_status(response)
+            return await self._read_model(response, MailSubmission)
 
     async def list_mailbox_deliveries(
         self,
