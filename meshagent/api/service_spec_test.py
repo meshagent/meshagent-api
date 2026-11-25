@@ -20,6 +20,43 @@ from meshagent.api.specs.service import (
 )
 
 
+def test_toolkit_service_manifest_round_trips_as_typed_tools():
+    service = ServiceSpec.from_yaml("""
+version: v1
+kind: Service
+metadata:
+  name: helpers
+toolkit:
+  run_as:
+    email: runtime@example.test
+    scopes: [secrets:read]
+  environment:
+    - name: APP_SECRET
+      secret: {id: secret-1}
+  tools:
+    - type: python
+      name: echo
+      input_schema: {type: object, properties: {}, required: [], additionalProperties: false}
+      source: |
+        async def echo(args):
+            return None
+""")
+    payload = service.model_dump(mode="json", exclude_none=True)
+    assert ServiceSpec.model_validate(payload) == service
+    assert "runtime" not in payload["toolkit"]
+    assert service.toolkit.tools[0].type == "python"
+    assert service.toolkit.environment[0].secret.id == "secret-1"
+    with pytest.raises(ValidationError, match="cannot also specify"):
+        ServiceSpec.model_validate(
+            {**payload, "container": {"image": "external/example"}}
+        )
+    with pytest.raises(ValidationError, match="duplicate Python tool name"):
+        definition = payload["toolkit"]
+        ServiceSpec.model_validate(
+            {**payload, "toolkit": {**definition, "tools": 2 * definition["tools"]}}
+        )
+
+
 def test_route_content_spec_round_trips_website_options() -> None:
     path = RoutePathSpec(
         path="/docs",
@@ -398,9 +435,13 @@ def test_port_spec_rejects_reserved_room_infrastructure_port() -> None:
 
 @pytest.mark.parametrize(
     "paths",
-    [[], [{"path": "/docs", "targetContent": {"subpath": "site", "index": True}}]],
+    [
+        [],
+        [{"path": "/docs", "targetContent": {"subpath": "site", "index": True}}],
+        [{"path": "/docs", "targetContent": {"subpath": "site", "iap": True}}],
+    ],
 )
-def test_agent_routes_allow_legacy_websockets_or_public_files(paths):
+def test_agent_routes_allow_websockets_and_public_or_protected_files(paths):
     spec = RouteSpec.model_validate(
         {
             "metadata": {"name": "agent.example.test"},
@@ -416,12 +457,11 @@ def test_agent_routes_allow_legacy_websockets_or_public_files(paths):
     "path",
     [
         {"targetPort": 80},
-        {"targetContent": {"iap": True}},
         {"targetContent": {}, "stripPrefix": True},
         {"targetContent": {}, "unavailable": "error.html"},
     ],
 )
-def test_agent_routes_reject_iap_and_service_options(path):
+def test_agent_routes_reject_service_options(path):
     with pytest.raises(ValidationError):
         RouteSpec.model_validate(
             {

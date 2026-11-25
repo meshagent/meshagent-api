@@ -1,3 +1,25 @@
+## [0.58.1]
+- Managed Agent route specifications now support IAP-protected file content, and route creation and update commands accept IAP protection for agent-backed file routes.
+- Added LLM usage extraction and pricing for OpenAI web search, Anthropic web search, and Grok search, X, file, and document tools.
+- Added nested cumulative streaming usage handling and support for incomplete OpenAI Responses events.
+
+## [0.58.0]
+- Stability
+
+## [0.57.2]
+- Daily storage pricing now uses a prorated rate of $0.05 per GiB-month over a 30-day month.
+
+## [0.57.1]
+- Added optional ETag matching to Python file uploads, including validation that the ETag is non-empty.
+- Added pricing and long-context support for GPT-6.1 Terra, GPT-6.2 Astra/Sol, Claude Fable/Mythos 5.2, and Claude Haiku 5.5.
+- Added temporary GPT-6.2 ultrafast promotional pricing through March 1, 2027.
+
+## [0.57.0]
+- Files uploads now accept an optional `if_match` ETag for conditional replacement; use `stat()` to read the current ETag.
+- Added typed Python models and client methods for room storage connections, including provider-specific configuration, credential validation, anonymous access, secure credential redaction, and path validation.
+- Added Python SDK support for registering existing external Lance datasets as read-only room tables.
+- Added CLI commands to list, create, update, and delete room storage connections and register external datasets.
+
 ## [0.56.2]
 - Breaking change: the Python effective-access method now requires a roles list and sends roles separately from capability relations.
 - Deployment-room discovery now supplies requested roles explicitly when checking administrative access.
@@ -48,7 +70,7 @@
 - Added deployment discovery for the files endpoint and typed room/managed-agent REST file clients through `Meshagent.files`, including streaming transfers, pagination, metadata, copy/move, deletion, directories, and presigned URL requests.
 - Official OAuth client registrations can request new file scopes; existing tokens and pending codes retain their consented scopes. Reauthorize with `meshagent auth login` to request file access. Rust CLI login now uses the SDK scope catalog.
 - Python and Rust route create/update commands accept `--agent` for public file routes, preserve existing agent backends, and reject ports/IAP.
-- Agent domain routes can publish file-content paths; IAP and service-port paths are rejected for agent backends. Empty paths retain the existing WebSocket route behavior.
+- Managed Agent routes can publish public or IAP-protected file paths. A signed-in browser can reuse its IAP cookie at `/.well-known/meshagent/agent/connect`.
 - Added SQLite `execute_sql_batch` with typed commands, atomic ordered execution, and mixed statement/query results.
 - Added isolated project user profile overrides, `project`, `user`, and default `merged` read views, and `inherit` updates. Global profile edits are self-only; global annotations and user administration require sysadmin endpoints.
 - Added sysadmin global user search and profile editing APIs. Project profile edits require `user_profile_editor`, including edits to your own overrides.

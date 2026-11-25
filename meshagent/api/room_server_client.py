@@ -30,6 +30,7 @@ from pydantic import (
     model_validator,
 )
 from typing import (
+    TYPE_CHECKING,
     Optional,
     Callable,
     Dict,
@@ -43,6 +44,9 @@ from typing import (
     NoReturn,
 )
 from collections.abc import AsyncIterable
+
+if TYPE_CHECKING:
+    from meshagent.api.room_data import RoomDataHttpBackend
 
 import base64
 import time
@@ -7198,8 +7202,24 @@ class DatasetsClient:
     A client for interacting with the 'datasets' toolkit on the room server.
     """
 
-    def __init__(self, room: RoomClient):
+    def __init__(
+        self,
+        room: RoomClient | None = None,
+        *,
+        backend: "RoomDataHttpBackend | None" = None,
+    ):
+        if room is None and backend is None:
+            raise ValueError("A room or HTTP backend is required")
         self.room = room
+        self._backend = backend
+
+    def _protocol_room(self) -> RoomClient:
+        if self.room is None or self._backend is not None:
+            raise RoomException(
+                "This dataset operation is unavailable over HTTP",
+                code=ErrorCode.INVALID_REQUEST,
+            )
+        return self.room
 
     @staticmethod
     def _unexpected_response_error(*, operation: str) -> RoomException:
@@ -7209,7 +7229,11 @@ class DatasetsClient:
         )
 
     async def _invoke(self, *, operation: str, input: dict) -> Content:
-        response = await self.room.invoke(
+        if self._backend is not None:
+            return await self._backend.invoke(
+                collection="datasets", operation=operation, arguments=input
+            )
+        response = await self._protocol_room().invoke(
             toolkit="dataset",
             tool=operation,
             input=input,
@@ -7219,7 +7243,19 @@ class DatasetsClient:
         return response
 
     async def _invoke_content(self, *, operation: str, input: Content) -> Content:
-        response = await self.room.invoke(
+        if (
+            self._backend is not None
+            and operation
+            in ("add_columns", "open_sql_query", "execute_sql", "execute_sql_statement")
+            and isinstance(input, BinaryContent)
+        ):
+            return await self._backend.invoke(
+                collection="datasets",
+                operation=operation,
+                arguments=input.headers,
+                arrow=input.data,
+            )
+        response = await self._protocol_room().invoke(
             toolkit="dataset",
             tool=operation,
             input=input,
@@ -7234,7 +7270,7 @@ class DatasetsClient:
         operation: str,
         input: AsyncIterable[Content],
     ) -> AsyncIterable[Content]:
-        response = await self.room.invoke(
+        response = await self._protocol_room().invoke(
             toolkit="dataset",
             tool=operation,
             input=input,
@@ -7249,6 +7285,17 @@ class DatasetsClient:
         operation: str,
         input_stream: _DatasetWriteInputStream | _DatasetArrowWriteInputStream,
     ) -> None:
+        if self._backend is not None:
+            try:
+                await self._backend.write(
+                    collection="datasets",
+                    operation=operation,
+                    input=input_stream,
+                    request_next=input_stream.request_next,
+                )
+            finally:
+                input_stream.close()
+            return
         response_stream = await self._invoke_stream(
             operation=operation,
             input=input_stream,
@@ -7286,6 +7333,18 @@ class DatasetsClient:
         operation: str,
         start: dict[str, Any],
     ) -> AsyncIterator[pa.Table]:
+        if self._backend is not None:
+            batches = (
+                self._backend.search(collection="datasets", arguments=start)
+                if operation == "search"
+                else self._backend.read_sql_query(
+                    collection="datasets", query_id=start["query_id"]
+                )
+            )
+            async with contextlib.aclosing(batches) as stream:
+                async for batch in stream:
+                    yield batch
+            return
         input_stream = _DatasetArrowReadInputStream(start=start)
         response_stream = await self._invoke_stream(
             operation=operation,
@@ -7908,6 +7967,25 @@ class DatasetsClient:
         namespace: Optional[list[str]] = None,
         branch: Optional[str] = None,
     ) -> AsyncIterator[pa.Table]:
+        if self._backend is not None:
+            body: dict[str, Any] = {"query": query}
+            if tables:
+                body["tables"] = [
+                    {"name": table} if isinstance(table, str) else table.model_dump()
+                    for table in tables
+                ]
+            if params is not None:
+                body["params_arrow"] = base64.b64encode(
+                    _table_to_arrow_ipc(params)
+                ).decode("ascii")
+            async with contextlib.aclosing(
+                self._backend.query_datasets(
+                    body=body, namespace=namespace, branch=branch
+                )
+            ) as batches:
+                async for batch in batches:
+                    yield batch
+            return
         result = await self.execute_sql(
             query=query,
             tables=tables,
@@ -8071,20 +8149,30 @@ class DatasetsClient:
         branch: Optional[str] = None,
         poll_interval_seconds: float = 0.5,
     ) -> AsyncIterator[DatasetWatchEvent]:
-        input_stream = _DatasetArrowReadInputStream(
-            start={
-                "kind": "start",
-                "table": table,
-                "namespace": namespace,
-                "branch": branch,
-                "poll_interval_seconds": poll_interval_seconds,
-            },
-        )
-        response_stream = await self._invoke_stream(
-            operation="watch_table",
-            input=input_stream,
-        )
-        input_stream.request_next()
+        input_stream = None
+        http_stream = None
+        if self._backend is None:
+            input_stream = _DatasetArrowReadInputStream(
+                start={
+                    "kind": "start",
+                    "table": table,
+                    "namespace": namespace,
+                    "branch": branch,
+                    "poll_interval_seconds": poll_interval_seconds,
+                },
+            )
+            response_stream = await self._invoke_stream(
+                operation="watch_table", input=input_stream
+            )
+            input_stream.request_next()
+        else:
+            http_stream = self._backend.watch_table(
+                table=table,
+                namespace=namespace,
+                branch=branch,
+                poll_interval_seconds=poll_interval_seconds,
+            )
+            response_stream = http_stream
         try:
             async for chunk in response_stream:
                 if isinstance(chunk, ErrorContent):
@@ -8110,7 +8198,8 @@ class DatasetsClient:
                         end_version=_dataset_optional_int(headers.end_version),
                         watch_event=headers.watch_event,
                     )
-                    input_stream.request_next()
+                    if input_stream is not None:
+                        input_stream.request_next()
                     continue
                 if isinstance(chunk, JsonContent):
                     try:
@@ -8124,11 +8213,15 @@ class DatasetsClient:
                         phase=event.phase,
                         version=_dataset_optional_int(event.version),
                     )
-                    input_stream.request_next()
+                    if input_stream is not None:
+                        input_stream.request_next()
                     continue
                 raise self._unexpected_response_error(operation="watch_table")
         finally:
-            input_stream.close()
+            if input_stream is not None:
+                input_stream.close()
+            if http_stream is not None:
+                await http_stream.aclose()
 
     async def count(
         self,
@@ -8636,8 +8729,24 @@ class SqliteClient:
     A client for interacting with the 'sqlite' toolkit on the room server.
     """
 
-    def __init__(self, room: RoomClient):
+    def __init__(
+        self,
+        room: RoomClient | None = None,
+        *,
+        backend: "RoomDataHttpBackend | None" = None,
+    ):
+        if room is None and backend is None:
+            raise ValueError("A room or HTTP backend is required")
         self.room = room
+        self._backend = backend
+
+    def _protocol_room(self) -> RoomClient:
+        if self.room is None or self._backend is not None:
+            raise RoomException(
+                "This SQLite operation is unavailable over HTTP",
+                code=ErrorCode.INVALID_REQUEST,
+            )
+        return self.room
 
     @staticmethod
     def _unexpected_response_error(*, operation: str) -> RoomException:
@@ -8652,7 +8761,11 @@ class SqliteClient:
         return SqliteDatabaseClient(client=self, database=name, namespace=namespace)
 
     async def _invoke(self, *, operation: str, input: dict) -> Content:
-        response = await self.room.invoke(
+        if self._backend is not None:
+            return await self._backend.invoke(
+                collection="sqlite", operation=operation, arguments=input
+            )
+        response = await self._protocol_room().invoke(
             toolkit="sqlite",
             tool=operation,
             input=input,
@@ -8662,7 +8775,19 @@ class SqliteClient:
         return response
 
     async def _invoke_content(self, *, operation: str, input: Content) -> Content:
-        response = await self.room.invoke(
+        if self._backend is not None and isinstance(input, BinaryContent):
+            if operation in ("open_sql_query", "execute_sql", "execute_sql_statement"):
+                return await self._backend.invoke(
+                    collection="sqlite", operation=operation, arguments=input.headers
+                )
+            if operation == "add_columns":
+                return await self._backend.invoke(
+                    collection="sqlite",
+                    operation=operation,
+                    arguments=input.headers,
+                    arrow=input.data,
+                )
+        response = await self._protocol_room().invoke(
             toolkit="sqlite",
             tool=operation,
             input=input,
@@ -8677,7 +8802,7 @@ class SqliteClient:
         operation: str,
         input: AsyncIterable[Content],
     ) -> AsyncIterable[Content]:
-        response = await self.room.invoke(
+        response = await self._protocol_room().invoke(
             toolkit="sqlite",
             tool=operation,
             input=input,
@@ -8692,6 +8817,17 @@ class SqliteClient:
         operation: str,
         input_stream: _DatasetArrowWriteInputStream,
     ) -> None:
+        if self._backend is not None:
+            try:
+                await self._backend.write(
+                    collection="sqlite",
+                    operation=operation,
+                    input=input_stream,
+                    request_next=input_stream.request_next,
+                )
+            finally:
+                input_stream.close()
+            return
         response_stream = await self._invoke_stream(
             operation=operation,
             input=input_stream,
@@ -8722,6 +8858,18 @@ class SqliteClient:
         operation: str,
         start: dict[str, Any],
     ) -> AsyncIterator[pa.Table]:
+        if self._backend is not None:
+            batches = (
+                self._backend.search(collection="sqlite", arguments=start)
+                if operation == "search"
+                else self._backend.read_sql_query(
+                    collection="sqlite", query_id=start["query_id"]
+                )
+            )
+            async with contextlib.aclosing(batches) as stream:
+                async for batch in stream:
+                    yield batch
+            return
         input_stream = _DatasetArrowReadInputStream(start=start)
         response_stream = await self._invoke_stream(
             operation=operation,
@@ -9398,6 +9546,15 @@ class SqliteClient:
         params: Any = None,
         namespace: Optional[list[str]] = None,
     ) -> AsyncIterator[pa.Table]:
+        if self._backend is not None:
+            async with contextlib.aclosing(
+                self._backend.query_sqlite(
+                    database=database, query=query, params=params, namespace=namespace
+                )
+            ) as batches:
+                async for batch in batches:
+                    yield batch
+            return
         result = await self.execute_sql(
             database=database,
             query=query,
