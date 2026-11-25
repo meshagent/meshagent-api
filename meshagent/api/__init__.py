@@ -12,6 +12,7 @@ from .room_server_client import (
     DatasetOptimizeConfig,
     DatasetOptimizeResult,
     DatasetTableStats,
+    DatasetsClient,
     TOOL_SEARCH_ANNOTATION,
     RequiredToolkit,
     RequiredSchema,
@@ -57,6 +58,8 @@ from .client import (
     RepositoryToken,
     RoomLifecycleEvent,
     RoomStatus,
+    RoomToolkitDescription,
+    RoomToolkitToolDescription,
 )
 from .files import (
     FileAction,
@@ -133,6 +136,7 @@ from .oauth_scopes import FULL_OAUTH_SCOPE, FULL_OAUTH_SCOPES
 from .webhooks import WebhookServer, RoomStartedEvent, RoomEndedEvent, CallEvent
 from .version import __version__
 from .error_codes import ErrorCode
+from .room_data import RoomDataHttpBackend
 from .dataset_schema import LANCE_COMPRESSION_METADATA_KEY, LANCE_ZSTD_FIELD_METADATA
 from .mime_types import guess_mime_type
 from .http import MeshagentConsistency
@@ -163,6 +167,8 @@ __all__ = [
     "RepositoryToken",
     "RoomLifecycleEvent",
     "RoomStatus",
+    "RoomToolkitDescription",
+    "RoomToolkitToolDescription",
     "DatasetJson",
     "DatasetRecord",
     "DatasetRowChunks",
@@ -203,6 +209,8 @@ __all__ = [
     "ApiScope",
     "DatasetGrant",
     "SqliteDatabaseGrant",
+    "DatasetsClient",
+    "RoomDataHttpBackend",
     "SqliteClient",
     "SqliteDatabaseClient",
     "SqliteDatabaseDetails",
