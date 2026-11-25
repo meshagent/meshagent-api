@@ -14,6 +14,11 @@ from croniter import CroniterBadCronError, croniter
 from meshagent.api.participant_token import ApiScope
 from meshagent.api.oauth import OAuthClientConfig
 from meshagent.api.agent_content import AgentInputContent
+from meshagent.api.managed_agents import (
+    ManagedAgentEnvironmentVariable,
+    ManagedAgentHttpConnection,
+    ManagedAgentPythonTool,
+)
 from meshagent.api.room_ports import RESERVED_ROOM_SERVICE_PORTS
 import json
 
@@ -725,10 +730,6 @@ class RouteSpec(BaseModel):
             for path in self.paths:
                 if path.targetContent is None:
                     raise ValueError("RouteSpec agent paths require targetContent")
-                if path.targetContent.iap:
-                    raise ValueError(
-                        "RouteSpec agent content routes do not support IAP"
-                    )
         return self
 
     @property
@@ -756,6 +757,39 @@ class RouteSpec(BaseModel):
 class ExternalServiceSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     url: Optional[str] = None
+
+
+class ToolkitServiceSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tools: list[ManagedAgentPythonTool] = Field(min_length=1)
+    run_as: ServiceRunAs | None = None
+    connections: dict[str, ManagedAgentHttpConnection] = Field(default_factory=dict)
+    environment: list[ManagedAgentEnvironmentVariable] = Field(
+        default_factory=list, max_length=64
+    )
+
+    @model_validator(mode="after")
+    def validate_toolkit(self) -> "ToolkitServiceSpec":
+        if len({tool.name for tool in self.tools}) != len(self.tools):
+            raise ValueError("duplicate Python tool name")
+        if len({entry.name for entry in self.environment}) != len(self.environment):
+            raise ValueError("duplicate environment variable name")
+
+        scopes = self.run_as.scopes if self.run_as is not None else ()
+        if "secrets:read" not in scopes and any(
+            entry.secret is not None for entry in self.environment
+        ):
+            raise ValueError(
+                "secret environment variables require run_as with secrets:read"
+            )
+        if "secrets:proxy" not in scopes and any(
+            connection.use_proxy_secret is not None
+            or any(header.secret is not None for header in connection.headers)
+            for connection in self.connections.values()
+        ):
+            raise ValueError("secret connections require run_as with secrets:proxy")
+        return self
 
 
 class ServiceSpec(BaseModel):
@@ -791,6 +825,19 @@ class ServiceSpec(BaseModel):
             "external services allow discovery of externally hosted agents, mcp servers, and tools"
         ),
     )
+    toolkit: ToolkitServiceSpec | None = Field(
+        None, description="a toolkit executed on demand under the service name"
+    )
+
+    @model_validator(mode="after")
+    def validate_toolkit_backend(self) -> "ServiceSpec":
+        if self.toolkit is not None and (
+            self.container is not None or self.external is not None
+        ):
+            raise ValueError(
+                "toolkit services cannot also specify container or external"
+            )
+        return self
 
     @staticmethod
     def from_yaml(yaml: str) -> "ServiceSpec":
