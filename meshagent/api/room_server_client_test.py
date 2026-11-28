@@ -3767,15 +3767,20 @@ async def test_datasets_client_uses_room_invoke_for_commands() -> None:
                     }
                 )
             if tool == "list_versions":
+                assert tool_input["page_size"] == 100
+                first_page = tool_input["before_version"] is None
+                if not first_page:
+                    assert tool_input["before_version"] == 8
                 return JsonContent(
                     json={
                         "versions": [
                             {
-                                "version": 1,
+                                "version": 8 if first_page else 1,
                                 "timestamp": "2025-01-01T00:00:00Z",
                                 "metadata_json": json.dumps({"kind": "demo"}),
                             }
-                        ]
+                        ],
+                        "next_before_version": 8 if first_page else None,
                     }
                 )
             if tool == "list_indexes":
@@ -3893,6 +3898,7 @@ async def test_datasets_client_uses_room_invoke_for_commands() -> None:
     assert rows_affected == 3
     assert cancel_result.status == "cancelling"
     assert count == 1
+    assert [version.version for version in versions] == [1, 8]
     assert versions[0].metadata == {"kind": "demo"}
     assert optimize_result.optimized_indices is True
     assert stats.dataset["num_fragments"] == 1
@@ -3915,6 +3921,7 @@ async def test_datasets_client_uses_room_invoke_for_commands() -> None:
         "execute_sql_statement",
         "cancel_sql_query",
         "count",
+        "list_versions",
         "list_versions",
         "optimize",
         "stats",
