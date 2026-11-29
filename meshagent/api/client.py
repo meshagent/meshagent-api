@@ -2,6 +2,7 @@ import aiohttp
 import base64
 import json
 import re
+from collections.abc import AsyncIterable, AsyncIterator
 from urllib.parse import quote, urlsplit, urlunsplit
 from typing import Any, Dict, List, Optional, Literal, Self, TypeVar
 from pydantic import (
@@ -26,6 +27,8 @@ from meshagent.api.mailboxes import MailboxesClient, MailSendRequest, MailSubmis
 from meshagent.api.participant_token import ApiScope, ParticipantToken
 from meshagent.api.files import FILE_RELATIONS, FileRole, FilesClient
 from meshagent.api.helpers import is_valid_room_name, meshagent_base_url
+from meshagent.api.messaging import Content, ensure_content
+from meshagent.api.toolkit_stream import invoke_toolkit
 from meshagent.api.http import (
     MESHAGENT_CONSISTENCY_HEADER,
     MeshagentConsistency,
@@ -1508,30 +1511,23 @@ class Meshagent:
         participant_token: str,
         toolkit: str,
         tool: str,
-        arguments: dict[str, JsonValue],
-    ) -> JsonValue:
-        """Run a deployed room tool over HTTP and return its JSON result."""
+        input: Content | AsyncIterable[Content] | dict | str | None = None,
+        transport: Literal["sse", "websocket"] | None = None,
+    ) -> Content | AsyncIterator[Content]:
+        """Invoke a deployed toolkit with the same content types as RoomClient."""
         url = (
             f"{self._room_toolkits_url(project_id, room_name)}/"
             f"{quote(toolkit, safe='')}/tools/{quote(tool, safe='')}"
         )
-        async with self._session.post(
-            url,
-            headers={
-                **self._get_headers(),
-                "Authorization": f"Bearer {participant_token}",
-            },
-            json=arguments,
-            allow_redirects=False,
-        ) as response:
-            if response.status == 403:
-                raise RoomException(
-                    "Permission denied",
-                    status_code=403,
-                    code=ErrorCode.PERMISSION_DENIED,
-                )
-            await self._raise_for_status(response)
-            return await response.json()
+        tool_input = (
+            input if isinstance(input, AsyncIterable) else ensure_content(input)
+        )
+        websocket = transport == "websocket" or (
+            transport is None and isinstance(tool_input, AsyncIterable)
+        )
+        return await invoke_toolkit(
+            self, url, participant_token, tool_input, websocket=websocket
+        )
 
     async def upload(self, *, project_id: str, path: str, data: bytes) -> None:
         """Upload a file to project storage.
