@@ -13,6 +13,7 @@ from meshagent.api.managed_agents import (
     ManagedAgentSpec,
 )
 from meshagent.api.http import MESHAGENT_CONSISTENCY_HEADER
+from meshagent.api.mailboxes import MailSubmission
 from meshagent.api.participant_token import ApiScope
 from meshagent.api.client import (
     AccessResource,
@@ -79,7 +80,9 @@ class _FakeSession:
         self.calls: list[tuple[str, str, dict | None]] = []
         self.headers: list[dict[str, str]] = []
 
-    def post(self, url: str, *, headers=None, json=None, data=None):
+    def post(
+        self, url: str, *, headers=None, json=None, data=None, allow_redirects=True
+    ):
         self.headers.append(dict(headers or {}))
         self.calls.append(("post", url, data if data is not None else json))
         return self._responses.pop(0)
@@ -106,6 +109,40 @@ class _FakeSession:
 
     async def close(self):
         self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_mailbox_uses_project_address_and_client_credential() -> None:
+    session = _FakeSession(
+        [
+            _FakeResponse(
+                status=202,
+                payload={
+                    "submission_id": "submission",
+                    "messages": [{"message_id": "message", "accepted_recipients": 1}],
+                },
+            )
+        ]
+    )
+    client = Meshagent(base_url="http://example.test", token="token", session=session)
+    mailbox = client.mailbox("alerts+report@example.test", project_id="project-1")
+
+    receipt = await mailbox.send(
+        to=["recipient@example.test"], subject="Report", text="Ready"
+    )
+
+    assert isinstance(receipt, MailSubmission)
+    assert receipt.submission_id == "submission"
+    assert receipt.messages[0].accepted_recipients == 1
+    ((method, url, body),) = session.calls
+    assert method == "post"
+    assert (
+        url
+        == "http://example.test/accounts/projects/project-1/mailboxes/alerts%2Breport%40example.test/send"
+    )
+    assert session.headers[0]["Authorization"] == "Bearer token"
+    assert body["personalizations"][0]["to"] == [{"email": "recipient@example.test"}]
+    assert body["content"] == [{"type": "text/plain", "value": "Ready"}]
 
 
 @pytest.mark.asyncio
@@ -212,9 +249,8 @@ async def test_list_mailbox_deliveries_returns_typed_page_and_filters() -> None:
     )
     client = Meshagent(base_url="http://example.test", token="token", session=session)
 
-    page = await client.list_mailbox_deliveries(
-        project_id="project-1",
-        address="alerts@example.test",
+    mailbox = client.mailbox("alerts@example.test", project_id="project-1")
+    page = await mailbox.list_deliveries(
         count=25,
         offset=50,
         status="delivered",
@@ -266,12 +302,8 @@ async def test_list_mailbox_delivery_events_returns_typed_page() -> None:
     )
     client = Meshagent(base_url="http://example.test", token="token", session=session)
 
-    page = await client.list_mailbox_delivery_events(
-        project_id="project-1",
-        address="alerts@example.test",
-        delivery_id="delivery-1",
-        count=50,
-    )
+    mailbox = client.mailbox("alerts@example.test", project_id="project-1")
+    page = await mailbox.list_delivery_events("delivery-1", count=50)
 
     assert page.total == 1
     assert page.events[0].event_type == "accepted"

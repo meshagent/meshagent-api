@@ -27,6 +27,42 @@ TOOLKIT_CONTENT_TYPES = frozenset(
 )
 MAX_CONTENT_FRAME = 1024 * 1024 + 64 * 1024
 
+_HTTP_ERRORS = {
+    400: ("invalid_request", ErrorCode.INVALID_REQUEST),
+    401: ("unauthorized", None),
+    403: ("permission_denied", ErrorCode.PERMISSION_DENIED),
+    404: ("not_found", ErrorCode.NOT_FOUND),
+    409: ("conflict", ErrorCode.CONFLICT),
+}
+
+
+class RoomToolkitError(RoomException):
+    def __init__(
+        self, status_code: int, message: str, error_code: str | None = None
+    ) -> None:
+        default_error_code, legacy_code = _HTTP_ERRORS.get(status_code, (None, None))
+        self.error_code = error_code or default_error_code
+        super().__init__(message, status_code=status_code, code=legacy_code)
+
+
+async def check_toolkit_response(response: aiohttp.ClientResponse) -> None:
+    if 200 <= response.status < 300:
+        return
+    try:
+        payload = await response.json(content_type=None)
+    except (ValueError, aiohttp.ClientError):
+        payload = None
+    failure = payload.get("error") if isinstance(payload, dict) else None
+    message = failure.get("message") if isinstance(failure, dict) else None
+    code = failure.get("code") if isinstance(failure, dict) else None
+    raise RoomToolkitError(
+        response.status,
+        message
+        if isinstance(message, str)
+        else f"Toolkit request failed (HTTP {response.status})",
+        code if isinstance(code, str) else None,
+    )
+
 
 def validated_frame(content: Content) -> bytes:
     if content.to_json().get("type") not in TOOLKIT_CONTENT_TYPES:
@@ -114,11 +150,10 @@ def _require_close(header: dict) -> None:
     if header.get("type") != "control" or header.get("method") != "close":
         raise RoomException("Toolkit returned an unexpected frame")
     if error := header.get("error"):
-        status = error.get("status", 502)
-        raise RoomException(
+        raise RoomToolkitError(
+            error.get("status", 502),
             error.get("message") or "Toolkit invocation failed",
-            status_code=status,
-            code=ErrorCode.PERMISSION_DENIED if status == 403 else None,
+            error.get("code"),
         )
     if header.get("status_code", 1000) != 1000:
         raise RoomException("Toolkit stream failed")
@@ -167,12 +202,14 @@ async def _results(
 async def invoke_toolkit(
     client: "Meshagent",
     url: str,
-    token: str,
+    token: str | None,
     tool_input: Content | AsyncIterable[Content],
     *,
     websocket: bool,
 ) -> Content | AsyncIterator[Content]:
-    headers = {**client._get_headers(), "Authorization": f"Bearer {token}"}
+    headers = client._get_consistency_headers()
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
     if websocket:
         try:
             socket = await client._session.ws_connect(
@@ -182,13 +219,14 @@ async def invoke_toolkit(
                 max_msg_size=MAX_CONTENT_FRAME,
             )
         except aiohttp.WSServerHandshakeError as error:
-            if error.status == 403:
-                raise RoomException(
-                    "Permission denied",
-                    status_code=403,
-                    code=ErrorCode.PERMISSION_DENIED,
-                ) from error
-            raise
+            status = error.status if error.status >= 400 else 502
+            raise RoomToolkitError(
+                status, f"Toolkit WebSocket upgrade failed (HTTP {status})"
+            ) from error
+        except (aiohttp.ClientError, TimeoutError) as error:
+            raise RoomToolkitError(
+                502, "Toolkit WebSocket connection failed", "transport_error"
+            ) from error
         return await _result(_websocket(socket, tool_input))
     if not isinstance(tool_input, Content):
         raise ValueError("Streamed tool input requires WebSocket")
@@ -203,11 +241,7 @@ async def invoke_toolkit(
         allow_redirects=False,
     )
     try:
-        if response.status == 403:
-            raise RoomException(
-                "Permission denied", status_code=403, code=ErrorCode.PERMISSION_DENIED
-            )
-        await client._raise_for_status(response)
+        await check_toolkit_response(response)
         if response.content_type != "text/event-stream":
             raise RoomException("Expected a toolkit SSE response")
         return await _result(_sse(response))

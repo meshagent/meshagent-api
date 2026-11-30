@@ -110,6 +110,9 @@ class FilesClient:
     def for_target(self, target: FilesTarget) -> TargetFilesClient:
         return TargetFilesClient(self, target)
 
+    def _for_site(self, kind: Literal["room", "agent"]) -> TargetFilesClient:
+        return TargetFilesClient(self, None, site_kind=kind)
+
     async def _endpoint(self) -> str:
         async with self._discovery_lock:
             if self._base_url is None:
@@ -153,9 +156,55 @@ class FilesClient:
 
 
 class TargetFilesClient:
-    def __init__(self, files: FilesClient, target: FilesTarget):
+    def __init__(
+        self,
+        files: FilesClient,
+        target: FilesTarget | None,
+        *,
+        site_kind: Literal["room", "agent"] | None = None,
+    ):
         self._files = files
-        self.target = target
+        self._target = target
+        self._site = (
+            f"{files._client.base_url}/.well-known/meshagent/{site_kind}"
+            if site_kind
+            else None
+        )
+        self._site_kind = site_kind
+        self._target_lock = asyncio.Lock()
+
+    @property
+    def target(self) -> FilesTarget:
+        if self._target is None:
+            raise ValueError("Call get_target() to resolve the site's files target")
+        return self._target
+
+    async def get_target(self) -> FilesTarget:
+        async with self._target_lock:
+            if self._target is None:
+                if self._site is None:
+                    raise ValueError("Files target is missing")
+                client = self._files._client
+                async with client._session.get(
+                    self._site, headers=self._headers(), allow_redirects=False
+                ) as response:
+                    await self._files._check_response(response)
+                    target = await client._read_model(response, FilesTarget)
+                    if target.kind != self._site_kind:
+                        raise RoomException("Unexpected site files target")
+                    self._target = target
+            return self._target
+
+    def _headers(self) -> dict[str, str]:
+        client = self._files._client
+        if self._site is not None:
+            return client._get_consistency_headers()
+        return client._get_headers()
+
+    async def _url(self, path: str) -> str:
+        if self._site is None:
+            return await self._files._url(self.target, path)
+        return f"{self._site}/files/{quote(_path(path), safe='/')}"
 
     def location(self, path: str) -> FileLocation:
         return FileLocation(target=self.target, path=path)
@@ -163,9 +212,9 @@ class TargetFilesClient:
     async def permissions(self, path: str = "") -> FilePermissions:
         client = self._files._client
         async with client._session.get(
-            await self._files._url(self.target, path),
+            await self._url(path),
             params={"permissions": ""},
-            headers=client._get_headers(),
+            headers=self._headers(),
             allow_redirects=False,
         ) as response:
             await self._files._check_response(response)
@@ -186,9 +235,9 @@ class TargetFilesClient:
             params["continuation_token"] = continuation_token
         client = self._files._client
         async with client._session.get(
-            await self._files._url(self.target, ""),
+            await self._url(""),
             params=params,
-            headers=client._get_headers(),
+            headers=self._headers(),
             allow_redirects=False,
         ) as response:
             await self._files._check_response(response)
@@ -211,8 +260,8 @@ class TargetFilesClient:
     async def stat(self, path: str) -> FileMetadata:
         client = self._files._client
         async with client._session.head(
-            await self._files._url(self.target, path),
-            headers=client._get_headers(),
+            await self._url(path),
+            headers=self._headers(),
             allow_redirects=False,
         ) as response:
             await self._files._check_response(response)
@@ -242,8 +291,8 @@ class TargetFilesClient:
             raise ValueError("Download chunk size must be between 1 byte and 16 MiB")
         client = self._files._client
         async with client._session.get(
-            await self._files._url(self.target, path),
-            headers=client._get_headers(),
+            await self._url(path),
+            headers=self._headers(),
             allow_redirects=False,
             auto_decompress=False,
         ) as response:
@@ -266,11 +315,11 @@ class TargetFilesClient:
         if if_match is not None and not if_match.strip():
             raise ValueError("If-Match ETag must not be empty")
         client = self._files._client
-        headers = {**client._get_headers(), "Content-Type": content_type}
+        headers = {**self._headers(), "Content-Type": content_type}
         if if_match is not None:
             headers["If-Match"] = if_match
         async with client._session.put(
-            await self._files._url(self.target, path),
+            await self._url(path),
             params={"overwrite": str(overwrite).lower()},
             headers=headers,
             data=data,
@@ -281,9 +330,9 @@ class TargetFilesClient:
     async def delete(self, path: str, *, recursive: bool = False) -> None:
         client = self._files._client
         async with client._session.delete(
-            await self._files._url(self.target, path),
+            await self._url(path),
             params={"recursive": str(recursive).lower()},
-            headers=client._get_headers(),
+            headers=self._headers(),
             allow_redirects=False,
         ) as response:
             await self._files._check_response(response)
@@ -312,9 +361,9 @@ class TargetFilesClient:
     async def _action(self, path: str, action: str, body: dict) -> None:
         client = self._files._client
         async with client._session.post(
-            await self._files._url(self.target, path),
+            await self._url(path),
             params={"action": action},
-            headers=client._get_headers(),
+            headers=self._headers(),
             json=body,
             allow_redirects=False,
         ) as response:
@@ -336,10 +385,12 @@ class TargetFilesClient:
             )
         client = self._files._client
         async with client._session.post(
-            f"{await self._files._endpoint()}/v1/presign",
-            headers=client._get_headers(),
+            f"{self._site}/files:presign"
+            if self._site
+            else f"{await self._files._endpoint()}/v1/presign",
+            headers=self._headers(),
             json={
-                "target": self.target.model_dump(mode="json"),
+                "target": (await self.get_target()).model_dump(mode="json"),
                 "path": path,
                 "method": method,
                 "expires_in": expires_in,

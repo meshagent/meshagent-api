@@ -70,8 +70,21 @@ from .mailboxes import (
     MailSendRequest,
     MailSubmission,
     MailboxClient,
+    MailboxDeliveriesPage,
+    MailboxDelivery,
+    MailboxDeliveryEvent,
+    MailboxDeliveryEventsPage,
+    MailboxDeliveryStatus,
     MailboxesClient,
     ProjectMailboxesClient,
+)
+from .resource_clients import (
+    ManagedAgentRestClient,
+    RoomIapSession,
+    RoomQueueRestClient,
+    RoomRestClient,
+    RoomServicesPage,
+    RoomToolkitRestClient,
 )
 from .files import (
     FileAction,
@@ -148,6 +161,7 @@ from .oauth_scopes import FULL_OAUTH_SCOPE, FULL_OAUTH_SCOPES
 from .webhooks import WebhookServer, RoomStartedEvent, RoomEndedEvent, CallEvent
 from .version import __version__
 from .error_codes import ErrorCode
+from .toolkit_stream import RoomToolkitError
 from .room_data import RoomDataHttpBackend
 from .dataset_schema import LANCE_COMPRESSION_METADATA_KEY, LANCE_ZSTD_FIELD_METADATA
 from .mime_types import guess_mime_type
@@ -162,6 +176,11 @@ __all__ = [
     "MailSendRequest",
     "MailSubmission",
     "MailboxClient",
+    "MailboxDeliveriesPage",
+    "MailboxDelivery",
+    "MailboxDeliveryEvent",
+    "MailboxDeliveryEventsPage",
+    "MailboxDeliveryStatus",
     "MailboxesClient",
     "ProjectMailboxesClient",
     "FileLocation",
@@ -177,6 +196,12 @@ __all__ = [
     "PresignedFileUrl",
     "TargetFilesClient",
     "Meshagent",
+    "ManagedAgentRestClient",
+    "RoomQueueRestClient",
+    "RoomRestClient",
+    "RoomIapSession",
+    "RoomServicesPage",
+    "RoomToolkitRestClient",
     "RoomDisabledError",
     "MeshagentConsistency",
     "CreateProjectRequest",
@@ -290,6 +315,7 @@ __all__ = [
     "RoomEndedEvent",
     "CallEvent",
     "ErrorCode",
+    "RoomToolkitError",
     "LANCE_COMPRESSION_METADATA_KEY",
     "LANCE_ZSTD_FIELD_METADATA",
     "guess_mime_type",

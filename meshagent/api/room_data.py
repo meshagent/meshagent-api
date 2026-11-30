@@ -3,7 +3,6 @@ import base64
 import io
 import json
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING
 from urllib.parse import quote
 from uuid import uuid4
 
@@ -14,10 +13,6 @@ from meshagent.api.error_codes import ErrorCode
 from meshagent.api.http import MESHAGENT_CONSISTENCY_HEADER, MeshagentConsistency
 from meshagent.api.messaging import BinaryContent, Content, EmptyContent, JsonContent
 from meshagent.api.room_server_client import RoomException
-
-if TYPE_CHECKING:
-    from meshagent.api.client import Meshagent
-
 
 _ARROW_STREAM = "application/vnd.apache.arrow.stream"
 _SQLITE_FILE = "application/vnd.sqlite3"
@@ -106,22 +101,22 @@ class RoomDataHttpBackend:
     def __init__(
         self,
         *,
-        base_url: str,
-        project_id: str,
-        room_name: str,
+        room_url: str,
         session: aiohttp.ClientSession,
-        participant_token: str | None = None,
-        token: str | None = None,
+        credential: Callable[[], str | None],
         consistency: MeshagentConsistency = "fast",
     ):
-        project = quote(project_id, safe="")
-        room = quote(room_name, safe="")
-        self._root = f"{base_url.rstrip('/')}/projects/{project}/rooms/{room}"
+        self._root = room_url
         self._session = session
-        self._headers = {MESHAGENT_CONSISTENCY_HEADER: consistency}
-        credential = participant_token if participant_token is not None else token
+        self._credential = credential
+        self._consistency = consistency
+
+    def _headers(self) -> dict[str, str]:
+        headers = {MESHAGENT_CONSISTENCY_HEADER: self._consistency}
+        credential = self._credential()
         if credential is not None:
-            self._headers["Authorization"] = f"Bearer {credential}"
+            headers["Authorization"] = f"Bearer {credential}"
+        return headers
 
     @staticmethod
     def _selectors(arguments: dict) -> list[tuple[str, str]]:
@@ -206,7 +201,7 @@ class RoomDataHttpBackend:
             if operation == "update_column_metadata":
                 path += "/" + quote(body.pop("column"), safe="")
 
-        headers = self._headers
+        headers = self._headers()
         if arrow is not None:
             headers = {**headers, "Content-Type": _ARROW_STREAM}
             json_body = None
@@ -340,7 +335,7 @@ class RoomDataHttpBackend:
             "PUT" if create else "POST",
             self._root + path,
             headers={
-                **self._headers,
+                **self._headers(),
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
             },
             params=self._selectors(start),
@@ -426,7 +421,7 @@ class RoomDataHttpBackend:
         async with self._session.put(
             f"{self._root}/sqlite/{quote(database, safe='')}/restore",
             headers={
-                **self._headers,
+                **self._headers(),
                 "Content-Type": f"multipart/form-data; boundary={boundary}",
             },
             params=self._selectors({"namespace": namespace}),
@@ -445,7 +440,7 @@ class RoomDataHttpBackend:
         async with self._session.request(
             method,
             self._root + path,
-            headers={**self._headers, "Accept": "multipart/mixed"},
+            headers={**self._headers(), "Accept": "multipart/mixed"},
             params=selectors,
             json=body,
         ) as response:
@@ -493,7 +488,7 @@ class RoomDataHttpBackend:
         async with self._session.request(
             method,
             self._root + path,
-            headers={**self._headers, "Accept": _ARROW_STREAM},
+            headers={**self._headers(), "Accept": _ARROW_STREAM},
             params=selectors,
             json=body,
         ) as response:
@@ -514,31 +509,3 @@ class RoomDataHttpBackend:
                 if batch is None:
                     return
                 yield pa.Table.from_batches([batch])
-
-
-class RoomDataClientFactory[ClientT]:
-    def __init__(
-        self, client: "Meshagent", create: Callable[[RoomDataHttpBackend], ClientT]
-    ):
-        self._client = client
-        self._create = create
-
-    def for_room(
-        self,
-        *,
-        project_id: str,
-        room_name: str,
-        participant_token: str | None = None,
-    ) -> ClientT:
-        """Scope the client to a room, with an optional participant credential."""
-        return self._create(
-            RoomDataHttpBackend(
-                base_url=self._client.base_url,
-                project_id=project_id,
-                room_name=room_name,
-                token=self._client.token,
-                participant_token=participant_token,
-                consistency=self._client.consistency,
-                session=self._client._session,
-            )
-        )
