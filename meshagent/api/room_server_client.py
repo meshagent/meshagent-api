@@ -7874,12 +7874,54 @@ class DatasetsClient:
         namespace: Optional[list[str]] = None,
         branch: Optional[str] = None,
     ) -> DatasetSqlQuery:
+        return await self._open_sql_query(
+            operation="open_sql_query",
+            query=query,
+            tables=tables,
+            params=params,
+            namespace=namespace,
+            branch=branch,
+        )
+
+    async def open_read_only_sql_query(
+        self,
+        *,
+        query: str,
+        tables: List[SqlTableReference],
+        params: pa.Table | pa.RecordBatch | None = None,
+        namespace: Optional[list[str]] = None,
+        branch: Optional[str] = None,
+    ) -> DatasetSqlQuery:
+        """Open query-only SQL over explicit table references; [] exposes no tables.
+
+        Requires server support for dataset.open_read_only_sql_query. The result
+        uses read_sql_query/close_sql_query, including participant grant checks.
+        """
+        return await self._open_sql_query(
+            operation="open_read_only_sql_query",
+            query=query,
+            tables=tables,
+            params=params,
+            namespace=namespace,
+            branch=branch,
+        )
+
+    async def _open_sql_query(
+        self,
+        *,
+        query: str,
+        operation: str,
+        tables: Optional[List[SqlTableReference | str]] = None,
+        params: pa.Table | pa.RecordBatch | None = None,
+        namespace: Optional[list[str]] = None,
+        branch: Optional[str] = None,
+    ) -> DatasetSqlQuery:
         table_refs = [
             SqlTableReference(name=table) if isinstance(table, str) else table
             for table in (tables or [])
         ]
         response = await self._invoke_content(
-            operation="open_sql_query",
+            operation=operation,
             input=BinaryContent(
                 data=b"" if params is None else _table_to_arrow_ipc(params),
                 headers={
@@ -7891,13 +7933,13 @@ class DatasetsClient:
             ),
         )
         if not isinstance(response, BinaryContent):
-            raise self._unexpected_response_error(operation="open_sql_query")
+            raise self._unexpected_response_error(operation=operation)
         try:
             headers = _DatasetSqlQueryHeaders.model_validate(response.headers)
         except ValidationError as exc:
-            raise self._unexpected_response_error(operation="open_sql_query") from exc
+            raise self._unexpected_response_error(operation=operation) from exc
         if headers.query_id == "":
-            raise self._unexpected_response_error(operation="open_sql_query")
+            raise self._unexpected_response_error(operation=operation)
         return DatasetSqlQuery(
             schema=_schema_from_arrow_ipc(response.data),
             query_id=headers.query_id,
