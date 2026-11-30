@@ -123,7 +123,7 @@ from .managed_agents import (
     ManagedAgentWebFetch,
     ManagedAgentWebSearch,
 )
-from .participant import Participant
+from .participant import AuthenticatedIdentity, Participant
 from .schema import (
     MeshSchema,
     ElementType,
@@ -282,6 +282,7 @@ __all__ = [
     "ManagedAgentWebFetch",
     "ManagedAgentWebSearch",
     "Participant",
+    "AuthenticatedIdentity",
     "MeshSchema",
     "ElementType",
     "ChildProperty",

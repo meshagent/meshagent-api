@@ -2915,6 +2915,107 @@ async def test_memory_client_uses_room_invoke_for_commands() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("initial_directory", [False, True])
+async def test_messaging_presence_preserves_only_authoritative_identity(
+    initial_directory,
+):
+    client = MessagingClient(room=_FakeRoom())
+    client._desired_enabled = True
+    identity = {"project_id": "project", "subject_type": "user", "subject_id": "alice"}
+    presence = {
+        "id": "connection",
+        "role": "user",
+        "attributes": {"name": "Alice"},
+        "authenticated_identity": identity,
+        "authenticated_room_name": "room",
+    }
+    if initial_directory:
+        client._on_messaging_enabled(
+            RoomMessage(
+                from_participant_id="server",
+                type="messaging.enabled",
+                message={"participants": [presence]},
+            )
+        )
+    else:
+        client._on_participant_enabled(
+            RoomMessage(
+                from_participant_id="server",
+                type="participant.enabled",
+                message=presence,
+            )
+        )
+    participant = client.get_participant("connection")
+    assert participant.authenticated_identity.model_dump() == identity
+    assert participant.authenticated_room_name == "room"
+    client._on_participant_attributes(
+        RoomMessage(
+            from_participant_id="connection",
+            type="participant.attributes",
+            message={
+                "attributes": {
+                    "name": "Bob",
+                    "authenticated_identity": {**identity, "subject_id": "bob"},
+                    "authenticated_room_name": "other",
+                }
+            },
+        )
+    )
+    assert participant.get_attribute("name") == "Bob"
+    assert participant.authenticated_identity.model_dump() == identity
+    assert participant.authenticated_room_name == "room"
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        {},
+        {
+            "authenticated_identity": {
+                "project_id": "project",
+                "subject_type": "user",
+                "subject_id": "alice",
+            }
+        },
+        {
+            "authenticated_identity": {
+                "project_id": "project",
+                "subject_type": "user",
+                "subject_id": " ",
+            },
+            "authenticated_room_name": "room",
+        },
+        {
+            "authenticated_identity": {
+                "project_id": "project",
+                "subject_type": "unknown",
+                "subject_id": "alice",
+            },
+            "authenticated_room_name": "room",
+        },
+    ],
+)
+def test_unverified_or_invalid_presence_cannot_establish_an_account(metadata):
+    participant = MessagingClient._participant_from_presence(
+        {
+            "id": "connection",
+            "role": "user",
+            "attributes": {
+                "authenticated_identity": {
+                    "project_id": "project",
+                    "subject_type": "user",
+                    "subject_id": "alice",
+                },
+                "authenticated_room_name": "room",
+            },
+            **metadata,
+        }
+    )
+    assert participant.authenticated_identity is None
+    assert participant.authenticated_room_name is None
+
+
+@pytest.mark.asyncio
 async def test_messaging_client_uses_room_invoke_for_commands() -> None:
     class _FakeMessagingRoom(_FakeRoom):
         def __init__(self) -> None:
