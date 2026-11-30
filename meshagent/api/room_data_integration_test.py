@@ -40,14 +40,10 @@ async def data_client(request, room_data_endpoint):
     namespace = ["integration", request.param]
     if request.param == "http":
         async with Meshagent(base_url=endpoint) as meshagent:
-            options = dict(
-                project_id="project", room_name="room", participant_token=token
+            room = meshagent.room(
+                project_id="project", name="room", participant_token=token
             )
-            yield (
-                meshagent.datasets.for_room(**options),
-                meshagent.sqlite.for_room(**options),
-                namespace,
-            )
+            yield room.datasets, room.sqlite, namespace
     else:
         protocol = WebSocketClientProtocol(url=socket_url, token=token)
         async with RoomClient(protocol_factory=protocol.create_factory()) as client:
@@ -229,9 +225,23 @@ async def test_query_transport_benchmark(room_data_endpoint, collection):
                 "SELECT n AS id, printf('%0128d', n) AS payload FROM seq",
             }
         clients = (
-            {"room": room.datasets, "http": meshagent.datasets.for_room(**connection)}
+            {
+                "room": room.datasets,
+                "http": meshagent.room(
+                    project_id=connection["project_id"],
+                    name=connection["room_name"],
+                    participant_token=connection.get("participant_token"),
+                ).datasets,
+            }
             if collection == "datasets"
-            else {"room": room.sqlite, "http": meshagent.sqlite.for_room(**connection)}
+            else {
+                "room": room.sqlite,
+                "http": meshagent.room(
+                    project_id=connection["project_id"],
+                    name=connection["room_name"],
+                    participant_token=connection.get("participant_token"),
+                ).sqlite,
+            }
         )
         timings = {"room": [], "http": []}
         for iteration in range(6):

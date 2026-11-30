@@ -58,11 +58,17 @@ async def test_room_data_query_yields_the_first_arrow_batch_before_the_last_batc
                 project_id="proj", room_name="support", participant_token="room-token"
             )
             if collection == "datasets":
-                result_stream = client.datasets.for_room(**options).sql_stream(
-                    query=sql, namespace=["team", "analytics"]
-                )
+                result_stream = client.room(
+                    project_id=options["project_id"],
+                    name=options["room_name"],
+                    participant_token=options.get("participant_token"),
+                ).datasets.sql_stream(query=sql, namespace=["team", "analytics"])
             else:
-                result_stream = client.sqlite.for_room(**options).sql_stream(
+                result_stream = client.room(
+                    project_id=options["project_id"],
+                    name=options["room_name"],
+                    participant_token=options.get("participant_token"),
+                ).sqlite.sql_stream(
                     database="app", query=sql, namespace=["team", "analytics"]
                 )
             async with aclosing(result_stream) as stream:
@@ -99,8 +105,16 @@ async def test_room_data_client_collection_listing(backend):
                     if backend == "participant"
                     else None,
                 )
-                datasets = client.datasets.for_room(**options)
-                sqlite = client.sqlite.for_room(**options)
+                datasets = client.room(
+                    project_id=options["project_id"],
+                    name=options["room_name"],
+                    participant_token=options.get("participant_token"),
+                ).datasets
+                sqlite = client.room(
+                    project_id=options["project_id"],
+                    name=options["room_name"],
+                    participant_token=options.get("participant_token"),
+                ).sqlite
             else:
                 room = SimpleNamespace(
                     invoke=AsyncMock(

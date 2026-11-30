@@ -468,6 +468,45 @@ class ScheduledTaskQueueSpec(BaseModel):
         return self
 
 
+class ScheduledTaskScriptSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: Literal["python"] = "python"
+    source: str = Field(min_length=1, max_length=65536)
+    entrypoint: str = Field(
+        default="run", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=64
+    )
+    run_as: ServiceRunAs | None = None
+    connections: dict[str, ManagedAgentHttpConnection] = Field(default_factory=dict)
+    environment: list[ManagedAgentEnvironmentVariable] = Field(
+        default_factory=list, max_length=64
+    )
+
+    def as_toolkit(self) -> "ToolkitServiceSpec":
+        return ToolkitServiceSpec(
+            tools=[
+                ManagedAgentPythonTool(
+                    name=self.entrypoint,
+                    source=self.source,
+                    input_schema={
+                        "type": "object",
+                        "properties": {},
+                        "required": [],
+                        "additionalProperties": False,
+                    },
+                )
+            ],
+            run_as=self.run_as,
+            connections=self.connections,
+            environment=self.environment,
+        )
+
+    @model_validator(mode="after")
+    def validate_script(self) -> "ScheduledTaskScriptSpec":
+        self.as_toolkit()
+        return self
+
+
 class ScheduledTaskSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     version: Literal["v1"] = "v1"
@@ -478,6 +517,7 @@ class ScheduledTaskSpec(BaseModel):
     once: bool = False
     queue: Optional[ScheduledTaskQueueSpec] = None
     container: Optional[ContainerSpec] = None
+    script: ScheduledTaskScriptSpec | None = None
 
     @model_validator(mode="after")
     def validate_target(self) -> "ScheduledTaskSpec":
@@ -488,9 +528,14 @@ class ScheduledTaskSpec(BaseModel):
             raise ValueError(
                 "ScheduledTaskSpec schedule must run no more frequently than every 15 minutes"
             )
-        if (self.queue is None) == (self.container is None):
+        if (
+            sum(
+                value is not None for value in (self.queue, self.container, self.script)
+            )
+            != 1
+        ):
             raise ValueError(
-                "ScheduledTaskSpec requires exactly one of queue or container"
+                "ScheduledTaskSpec requires exactly one of queue, container, or script"
             )
         return self
 

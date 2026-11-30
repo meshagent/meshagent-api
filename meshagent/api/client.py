@@ -2,7 +2,6 @@ import aiohttp
 import base64
 import json
 import re
-from collections.abc import AsyncIterable, AsyncIterator
 from urllib.parse import quote, urlsplit, urlunsplit
 from typing import Any, Dict, List, Optional, Literal, Self, TypeVar
 from pydantic import (
@@ -15,20 +14,32 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from meshagent.api.scheduled_task_runs import ScheduledScriptDiagnostic
 from meshagent.api.error_codes import ErrorCode
 from meshagent.api.room_server_client import (
-    DatasetsClient,
     RoomDisabledError,
     RoomException,
-    SqliteClient,
 )
-from meshagent.api.room_data import RoomDataClientFactory
-from meshagent.api.mailboxes import MailboxesClient, MailSendRequest, MailSubmission
+from meshagent.api.mailboxes import (
+    MailboxClient,
+    MailboxDeliveriesPage,
+    MailboxDelivery,
+    MailboxDeliveryEvent as MailboxDeliveryEvent,
+    MailboxDeliveryEventsPage,
+    MailboxDeliveryStatus,
+    MailboxesClient,
+    MailSendRequest,
+    MailSubmission,
+)
 from meshagent.api.participant_token import ApiScope, ParticipantToken
 from meshagent.api.files import FILE_RELATIONS, FileRole, FilesClient
 from meshagent.api.helpers import is_valid_room_name, meshagent_base_url
-from meshagent.api.messaging import Content, ensure_content
-from meshagent.api.toolkit_stream import invoke_toolkit
+from meshagent.api.resource_clients import (
+    ManagedAgentRestClient,
+    RoomRestClient,
+    RoomToolkitDescription as RoomToolkitDescription,
+    RoomToolkitToolDescription as RoomToolkitToolDescription,
+)
 from meshagent.api.http import (
     MESHAGENT_CONSISTENCY_HEADER,
     MeshagentConsistency,
@@ -613,56 +624,6 @@ class MailboxesPage(BaseModel):
     mailboxes: list["Mailbox"]
     total: int = 0
     continuation_token: Optional[str] = None
-
-
-MailboxDeliveryStatus = Literal["accepted", "deferred", "delivered", "failed"]
-
-
-class MailboxDelivery(BaseModel):
-    id: str
-    submission_id: str
-    recipient: str
-    message_id: str
-    status: MailboxDeliveryStatus
-    submitted_at: datetime
-    status_at: datetime
-    attempt_count: int = 0
-    smtp_code: int | None = None
-    enhanced_smtp_code: str | None = None
-    reason: str | None = None
-    description: str | None = None
-    mx_host: str | None = None
-    tls: bool | None = None
-    certificate_verified: bool | None = None
-
-
-class MailboxDeliveryEvent(BaseModel):
-    id: str
-    delivery_id: str
-    provider: str
-    provider_event_id: str
-    event_type: Literal["accepted", "temporary_failed", "delivered", "permanent_failed"]
-    status: MailboxDeliveryStatus
-    occurred_at: datetime
-    received_at: datetime
-    attempt_no: int | None = None
-    smtp_code: int | None = None
-    enhanced_smtp_code: str | None = None
-    reason: str | None = None
-    description: str | None = None
-    mx_host: str | None = None
-    tls: bool | None = None
-    certificate_verified: bool | None = None
-
-
-class MailboxDeliveriesPage(BaseModel):
-    deliveries: list[MailboxDelivery]
-    total: int = 0
-
-
-class MailboxDeliveryEventsPage(BaseModel):
-    events: list[MailboxDeliveryEvent]
-    total: int = 0
 
 
 class RoutesPage(BaseModel):
@@ -1293,10 +1254,14 @@ class ScheduledTaskRun(BaseModel):
     room_id: str
     room_name: str
     queued_message_id: Optional[str] = None
-    target: Literal["queue", "container"]
-    status: Literal["pending", "submitting", "retrying", "submitted", "failed"]
+    target: Literal["queue", "container", "script"]
+    status: Literal[
+        "pending", "submitting", "retrying", "submitted", "succeeded", "failed"
+    ]
     attempt_count: int = 0
     error: Optional[str] = None
+    error_code: str | None = None
+    diagnostic: ScheduledScriptDiagnostic | None = None
     container_id: Optional[str] = None
     scheduled_time: datetime
     timeout_at: Optional[datetime] = None
@@ -1319,22 +1284,6 @@ class _ListScheduledTasksResponse(BaseModel):
 
 class _ListScheduledTaskRunsResponse(BaseModel):
     runs: List[ScheduledTaskRun]
-
-
-class RoomToolkitToolDescription(BaseModel):
-    name: str
-    description: str
-    input_schema: dict[str, JsonValue]
-
-
-class RoomToolkitDescription(BaseModel):
-    name: str
-    description: str
-    tools: list[RoomToolkitToolDescription]
-
-
-class _RoomToolkitsResponse(BaseModel):
-    toolkits: list[RoomToolkitDescription]
 
 
 class Meshagent:
@@ -1360,14 +1309,28 @@ class Meshagent:
         self.consistency = normalize_meshagent_consistency(consistency)
         self._session_external = session is not None
         self._session = session or new_client_session()
-        self.files = FilesClient(self)
+        self._files = FilesClient(self)
         self.mailboxes = MailboxesClient(self)
-        self.datasets = RoomDataClientFactory(
-            self, lambda backend: DatasetsClient(backend=backend)
-        )
-        self.sqlite = RoomDataClientFactory(
-            self, lambda backend: SqliteClient(backend=backend)
-        )
+
+    def room(
+        self,
+        *,
+        name: str | None = None,
+        project_id: str | None = None,
+        participant_token: str | None = None,
+    ) -> RoomRestClient:
+        """Scope REST requests to the named room or the room at this site origin."""
+        return RoomRestClient(self, name, project_id, participant_token)
+
+    def agent(
+        self, *, name: str | None = None, project_id: str | None = None
+    ) -> ManagedAgentRestClient:
+        """Scope REST requests to a managed agent."""
+        return ManagedAgentRestClient(self, name, project_id)
+
+    def mailbox(self, address: str, *, project_id: str) -> MailboxClient:
+        """Scope email submissions to a project mailbox."""
+        return MailboxClient(self, project_id=project_id, address=address)
 
     async def close(self):
         if not self._session_external and not self._session.closed:
@@ -1475,59 +1438,6 @@ class Meshagent:
         ) as resp:
             await self._raise_for_status(resp)
             return await self._read_model(resp, MeshagentDeploymentConfig)
-
-    def _room_toolkits_url(self, project_id: str, room_name: str) -> str:
-        return (
-            f"{self.base_url}/projects/{quote(project_id, safe='')}/rooms/"
-            f"{quote(room_name, safe='')}/toolkits"
-        )
-
-    async def list_room_toolkits(
-        self, *, project_id: str, room_name: str, participant_token: str
-    ) -> list[RoomToolkitDescription]:
-        """Discover deployed room toolkits without connecting to the room."""
-        async with self._session.get(
-            self._room_toolkits_url(project_id, room_name),
-            headers={
-                **self._get_headers(),
-                "Authorization": f"Bearer {participant_token}",
-            },
-            allow_redirects=False,
-        ) as response:
-            if response.status == 403:
-                raise RoomException(
-                    "Permission denied",
-                    status_code=403,
-                    code=ErrorCode.PERMISSION_DENIED,
-                )
-            await self._raise_for_status(response)
-            return (await self._read_model(response, _RoomToolkitsResponse)).toolkits
-
-    async def invoke_room_toolkit(
-        self,
-        *,
-        project_id: str,
-        room_name: str,
-        participant_token: str,
-        toolkit: str,
-        tool: str,
-        input: Content | AsyncIterable[Content] | dict | str | None = None,
-        transport: Literal["sse", "websocket"] | None = None,
-    ) -> Content | AsyncIterator[Content]:
-        """Invoke a deployed toolkit with the same content types as RoomClient."""
-        url = (
-            f"{self._room_toolkits_url(project_id, room_name)}/"
-            f"{quote(toolkit, safe='')}/tools/{quote(tool, safe='')}"
-        )
-        tool_input = (
-            input if isinstance(input, AsyncIterable) else ensure_content(input)
-        )
-        websocket = transport == "websocket" or (
-            transport is None and isinstance(tool_input, AsyncIterable)
-        )
-        return await invoke_toolkit(
-            self, url, participant_token, tool_input, websocket=websocket
-        )
 
     async def upload(self, *, project_id: str, path: str, data: bytes) -> None:
         """Upload a file to project storage.
@@ -2798,7 +2708,7 @@ class Meshagent:
     ) -> MailboxDeliveriesPage:
         encoded_address = quote(address, safe="")
         url = (
-            f"{self.base_url}/accounts/projects/{project_id}/mailboxes/"
+            f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/mailboxes/"
             f"{encoded_address}/deliveries"
         )
         params: dict[str, str] = {"count": str(count), "offset": str(offset)}
@@ -2823,7 +2733,7 @@ class Meshagent:
     ) -> MailboxDelivery:
         encoded_address = quote(address, safe="")
         url = (
-            f"{self.base_url}/accounts/projects/{project_id}/mailboxes/"
+            f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/mailboxes/"
             f"{encoded_address}/deliveries/{quote(delivery_id, safe='')}"
         )
         async with self._session.get(url, headers=self._get_headers()) as resp:
@@ -2841,7 +2751,7 @@ class Meshagent:
     ) -> MailboxDeliveryEventsPage:
         encoded_address = quote(address, safe="")
         url = (
-            f"{self.base_url}/accounts/projects/{project_id}/mailboxes/"
+            f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/mailboxes/"
             f"{encoded_address}/deliveries/{quote(delivery_id, safe='')}/events"
         )
         params = {"count": str(count), "offset": str(offset)}
@@ -3023,7 +2933,26 @@ class Meshagent:
         GET /accounts/projects/{project_id}/rooms/{room_name}/routes
         Returns a list[Route].
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/rooms/{room_name}/routes"
+        return await self._list_target_routes_page(
+            project_id=project_id,
+            collection="rooms",
+            name=room_name,
+            count=count,
+            offset=offset,
+            filter=filter,
+        )
+
+    async def _list_target_routes_page(
+        self,
+        *,
+        project_id: str,
+        collection: Literal["rooms", "agents"],
+        name: str,
+        count: int,
+        offset: int,
+        filter: str | None,
+    ) -> RoutesPage:
+        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/{collection}/{quote(name, safe='')}/routes"
         params: Dict[str, str] = {"count": str(count), "offset": str(offset)}
         if filter is not None and filter.strip() != "":
             params["filter"] = filter
@@ -5225,13 +5154,16 @@ class Meshagent:
         project_id: str,
         room: str,
         email: str | None = None,
+        client: str | None = None,
     ) -> RoomConnectionInfo:
         """
         POST /accounts/projects/{project_id}/rooms/{room_name}/connect
         Returns: { "jwt", "room_name", "project_id", "room_url" }
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/rooms/{room}/connect"
+        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/rooms/{quote(room, safe='')}/connect"
         payload = {} if email is None else {"email": email}
+        if client is not None:
+            payload["client"] = client
         async with self._session.post(
             url, headers=self._get_headers(), json=payload
         ) as resp:
@@ -5249,7 +5181,7 @@ class Meshagent:
         POST /accounts/projects/{project_id}/agents/{agent_name}/connect
         Returns: { "jwt", "agent_name", "project_id", "agent_url" }
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/agents/{agent}/connect"
+        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/agents/{quote(agent, safe='')}/connect"
         payload = {} if email is None else {"email": email}
         async with self._session.post(
             url, headers=self._get_headers(), json=payload

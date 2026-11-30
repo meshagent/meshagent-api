@@ -121,8 +121,8 @@ async def test_room_agent_streams_share_discovery_session_and_current_credential
     files_api,
 ):
     async with Meshagent(base_url=files_api.base_url, token="test-token") as client:
-        room = client.files.for_room(project_id="project-1", room_name="same")
-        agent = client.files.for_agent(project_id="project-1", agent_name="same")
+        room = client.room(project_id="project-1", name="same").files
+        agent = client.agent(project_id="project-1", name="same").files
         path = "folder/ résumé 100%2F.txt"
 
         async def chunks():
@@ -156,10 +156,8 @@ async def test_room_agent_streams_share_discovery_session_and_current_credential
 @pytest.mark.asyncio
 async def test_listing_copy_move_and_presign_keep_explicit_targets(files_api):
     async with Meshagent(base_url=files_api.base_url, token="test-token") as client:
-        room = client.files.for_room(project_id="source-project", room_name="source")
-        agent = client.files.for_agent(
-            project_id="destination-project", agent_name="dest"
-        )
+        room = client.room(project_id="source-project", name="source").files
+        agent = client.agent(project_id="destination-project", name="dest").files
         permissions = await agent.permissions("encoded +%/path")
         assert permissions.actions == ["read"]
         assert permissions.recursive_actions == []
@@ -201,7 +199,7 @@ async def test_listing_copy_move_and_presign_keep_explicit_targets(files_api):
 @pytest.mark.asyncio
 async def test_denials_and_redirects_are_not_existence_or_mutation_success(files_api):
     async with Meshagent(base_url=files_api.base_url, token="test-token") as client:
-        agent = client.files.for_agent(project_id="p1", agent_name="a1")
+        agent = client.agent(project_id="p1", name="a1").files
         with pytest.raises(PermissionDeniedError):
             await agent.exists("denied")
         with pytest.raises(RoomException, match="307"):
@@ -227,16 +225,14 @@ async def test_missing_or_invalid_discovery_fails_before_file_request(
     files_api.files_domain = domain
     async with Meshagent(base_url=files_api.base_url, token="test-token") as client:
         with pytest.raises(RoomException):
-            await client.files.for_agent(project_id="p1", agent_name="a1").download(
-                "file"
-            )
+            await client.agent(project_id="p1", name="a1").files.download("file")
         assert files_api.calls == []
 
 
 @pytest.mark.asyncio
 async def test_invalid_paths_fail_before_discovery(files_api):
     async with Meshagent(base_url=files_api.base_url, token="test-token") as client:
-        agent = client.files.for_agent(project_id="p1", agent_name="a1")
+        agent = client.agent(project_id="p1", name="a1").files
         for path in ["../data", "/data", "a//b", "a/./b", "a\\b", "a\0b"]:
             with pytest.raises(ValueError):
                 await agent.upload(path, b"secret")
@@ -252,7 +248,7 @@ def test_target_cannot_escape_namespace(name):
 @pytest.mark.asyncio
 async def test_conditional_upload_rejects_stale_etag(files_api):
     async with Meshagent(base_url=files_api.base_url, token="test-token") as client:
-        files = client.files.for_room(project_id="p", room_name="r")
+        files = client.room(project_id="p", name="r").files
         await files.upload("workbook", b"first", overwrite=False)
         etag = (await files.stat("workbook")).etag
         assert etag == '"v1"'

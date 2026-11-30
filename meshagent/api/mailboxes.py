@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Sequence
+from datetime import datetime
 from email.errors import HeaderParseError
 from email.headerregistry import Address
 from typing import Literal, Self, TYPE_CHECKING
@@ -146,6 +147,56 @@ class MailSubmission(BaseModel):
     messages: list[MailMessageSubmission]
 
 
+MailboxDeliveryStatus = Literal["accepted", "deferred", "delivered", "failed"]
+
+
+class MailboxDelivery(BaseModel):
+    id: str
+    submission_id: str
+    recipient: str
+    message_id: str
+    status: MailboxDeliveryStatus
+    submitted_at: datetime
+    status_at: datetime
+    attempt_count: int = 0
+    smtp_code: int | None = None
+    enhanced_smtp_code: str | None = None
+    reason: str | None = None
+    description: str | None = None
+    mx_host: str | None = None
+    tls: bool | None = None
+    certificate_verified: bool | None = None
+
+
+class MailboxDeliveryEvent(BaseModel):
+    id: str
+    delivery_id: str
+    provider: str
+    provider_event_id: str
+    event_type: Literal["accepted", "temporary_failed", "delivered", "permanent_failed"]
+    status: MailboxDeliveryStatus
+    occurred_at: datetime
+    received_at: datetime
+    attempt_no: int | None = None
+    smtp_code: int | None = None
+    enhanced_smtp_code: str | None = None
+    reason: str | None = None
+    description: str | None = None
+    mx_host: str | None = None
+    tls: bool | None = None
+    certificate_verified: bool | None = None
+
+
+class MailboxDeliveriesPage(BaseModel):
+    deliveries: list[MailboxDelivery]
+    total: int = 0
+
+
+class MailboxDeliveryEventsPage(BaseModel):
+    events: list[MailboxDeliveryEvent]
+    total: int = 0
+
+
 class MailboxesClient:
     def __init__(self, api: Meshagent):
         self._api = api
@@ -160,7 +211,7 @@ class ProjectMailboxesClient:
         self._project_id = project_id
 
     def mailbox(self, address: str) -> MailboxClient:
-        return MailboxClient(self._api, project_id=self._project_id, address=address)
+        return self._api.mailbox(address, project_id=self._project_id)
 
 
 class MailboxClient:
@@ -212,4 +263,39 @@ class MailboxClient:
             project_id=self._project_id,
             address=self._address,
             request=MailSendRequest.model_validate(request),
+        )
+
+    async def list_deliveries(
+        self,
+        *,
+        count: int = 100,
+        offset: int = 0,
+        status: MailboxDeliveryStatus | None = None,
+        recipient: str | None = None,
+        message_id: str | None = None,
+    ) -> MailboxDeliveriesPage:
+        return await self._api.list_mailbox_deliveries(
+            project_id=self._project_id,
+            address=self._address,
+            count=count,
+            offset=offset,
+            status=status,
+            recipient=recipient,
+            message_id=message_id,
+        )
+
+    async def get_delivery(self, delivery_id: str) -> MailboxDelivery:
+        return await self._api.get_mailbox_delivery(
+            project_id=self._project_id, address=self._address, delivery_id=delivery_id
+        )
+
+    async def list_delivery_events(
+        self, delivery_id: str, *, count: int = 100, offset: int = 0
+    ) -> MailboxDeliveryEventsPage:
+        return await self._api.list_mailbox_delivery_events(
+            project_id=self._project_id,
+            address=self._address,
+            delivery_id=delivery_id,
+            count=count,
+            offset=offset,
         )
