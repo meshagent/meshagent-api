@@ -63,6 +63,7 @@
 
 ## [Unreleased]
 - Added `room.queues.create_webhook(name=...)` and `QueueWebhook` to obtain a public callback URL and send-only token for one queue using an authenticated room connection. The token inherits the source token's expiry, with no expiration when the source has none (`expires_at=None`). Requires an updated router with a public HTTPS API URL; revocation bindings are retained.
+- Added an async participant-token provider for room reconnects, with fail-closed renewal and issuer HTTP status diagnostics.
 - Files uploads now accept an optional `if_match` ETag for conditional replacement; use `stat()` to read the current ETag.
 - WebSocket download URL creation now requires both read and explicit presign permission. Legacy storage grants do not delegate public URLs; use authenticated downloads or an explicit file policy. OAuth participant tokens retain file-action scopes and IAM path exclusions.
 - Participant storage grants now carry typed file policies, with separate actions, excluded subtrees, ordered read-only rules, and path-component matching. Policies survive signed-token round trips.

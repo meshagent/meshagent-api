@@ -9,6 +9,7 @@ import sys
 import urllib
 from meshagent.api.version import __version__
 from meshagent.api.http import new_client_session
+from collections.abc import Awaitable, Callable
 from typing import Optional
 
 from meshagent.api.protocol import Protocol, ClientProtocol, ProtocolCloseKind
@@ -92,12 +93,14 @@ class WebSocketClientProtocol(ClientProtocol):
         self,
         *,
         url: str,
-        token: str | None,
+        token: str | None = None,
         heartbeat: float | None = None,
         session: ClientSession | None = None,
+        token_provider: Callable[[], Awaitable[str]] | None = None,
     ):
         super().__init__(token=token)
         self._url = url
+        self._token_provider = token_provider
         self._heartbeat = resolve_websocket_heartbeat(heartbeat)
         self._session = session
         self._session_external = session is not None
@@ -130,12 +133,26 @@ class WebSocketClientProtocol(ClientProtocol):
                 token=self.token,
                 heartbeat=self._heartbeat,
                 session=session,
+                token_provider=self._token_provider,
             )
 
         return factory
 
     async def __aenter__(self):
         try:
+            if self._token_provider is not None:
+                # Obtain current authority on every attempt, including reconnects.
+                # A failed issuer request must never fall back to a saved token.
+                self._token = None
+                token = await self._token_provider()
+                if not isinstance(token, str) or not token.strip():
+                    # Import here to avoid the RoomClient/transport import cycle.
+                    from meshagent.api.room_server_client import RoomException
+
+                    raise RoomException(
+                        "token_provider must return a non-empty token", status_code=401
+                    )
+                self._token = token
             if self._session is None:
                 self._session = new_client_session()
                 self._session_external = False

@@ -73,6 +73,19 @@ class _FakeResponse:
         return False
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403, 404, 423])
+async def test_issuer_authorization_errors_preserve_http_status(status):
+    from meshagent.api.room_server_client import RoomException
+
+    api = Meshagent(base_url="https://example.test", token="account-token")
+    with pytest.raises(RoomException) as error:
+        await api._raise_for_status(
+            _FakeResponse(status=status, payload={"error": "denied"})
+        )
+    assert error.value.status_code == status
+
+
 class _FakeSession:
     def __init__(self, responses: list[_FakeResponse]):
         self._responses = responses

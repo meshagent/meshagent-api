@@ -93,3 +93,21 @@ asyncio.run(service.run())
 **Documentation**: [docs.meshagent.com](https://docs.meshagent.com/)
 
 ---
+
+## Participant-token renewal
+
+For expiring tokens, pass an async `token_provider` to `WebSocketClientProtocol` and use its `create_factory()` as the room's protocol factory. The callback runs before every handshake, including reconnects, and must return a non-empty token from a currently authorized issuer. Failures never reuse the old token.
+
+```python
+async def authorize():
+    connection = await api.connect_room(project_id=project_id, room=room_name)
+    return connection.jwt
+
+protocol = WebSocketClientProtocol(url=room_url, token_provider=authorize)
+async with RoomClient(protocol_factory=protocol.create_factory()) as room:
+    ...
+```
+
+Here `api` uses a live account/session or authorized API key. A participant-token-only client cannot extend its own expiry. Keep the room URL and requested authorization target consistent.
+
+Expiration and not-before checks remain enforced with no implicit clock skew. Renewal requires current authority; exchanging a participant token preserves its expiry and revocation bindings. See [participant token lifetime documentation](../meshagent-docs/rest_api/participant_tokens.mdx).
