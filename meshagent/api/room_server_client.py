@@ -85,6 +85,9 @@ from dataclasses import dataclass
 from enum import Enum, auto
 
 from meshagent.api.urls import websocket_room_url
+from meshagent.api.http import new_client_session
+from meshagent.api.queue_webhook import QueueWebhook, validate_queue_webhook_name
+from urllib.parse import quote, urlsplit, urlunsplit
 
 
 _ARROW_IPC_STREAM_MIME_TYPE = "application/vnd.apache.arrow.stream"
@@ -4462,6 +4465,70 @@ class _QueueListResponse(BaseModel):
 class QueuesClient:
     def __init__(self, *, room: RoomClient):
         self.room = room
+
+    async def create_webhook(self, *, name: str) -> QueueWebhook:
+        """Obtain a send-only callback credential using the current connection.
+
+        Requires a router connection with a bearer token and queue-send access.
+        The server supplies the public URL; the room token is never a callback
+        credential and is only sent to the connection's existing origin.
+        """
+        try:
+            validate_queue_webhook_name(name)
+        except ValueError as exc:
+            raise RoomException(str(exc)) from exc
+        protocol = self.room.protocol
+        token, connection_url = protocol.token, protocol.url
+        if not token or not connection_url:
+            raise RoomException(
+                "Queue webhook setup requires an authenticated router connection"
+            )
+        parsed = urlsplit(connection_url)
+        if (
+            parsed.scheme not in {"ws", "wss", "http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or not parsed.path.rstrip("/").endswith(
+                "/rooms/" + quote(self.room.room_name, safe="")
+            )
+        ):
+            raise RoomException("Queue webhook setup requires a room router URL")
+        endpoint = urlunsplit(
+            (
+                "https" if parsed.scheme in {"wss", "https"} else "http",
+                parsed.netloc,
+                parsed.path.rstrip("/")
+                + "/queues/"
+                + quote(name, safe="")
+                + "/webhook",
+                "",
+                "",
+            )
+        )
+        async with (
+            new_client_session(timeout=aiohttp.ClientTimeout(total=30)) as session,
+            session.post(
+                endpoint,
+                headers={"Authorization": "Bearer " + token},
+                allow_redirects=False,
+            ) as response,
+        ):
+            if response.status != 200:
+                raise RoomException(
+                    f"Queue webhook setup failed (HTTP {response.status}); "
+                    "the router must support queue webhooks, have a public HTTPS API URL, "
+                    "and authorize this connection to send to the queue"
+                )
+            try:
+                webhook = QueueWebhook.model_validate(await response.json())
+            except (ValueError, aiohttp.ContentTypeError) as exc:
+                raise RoomException("Invalid queue webhook setup response") from exc
+        if webhook.token == token or (
+            webhook.expires_at is not None and webhook.expires_at <= time.time()
+        ):
+            raise RoomException("Router returned an invalid queue webhook credential")
+        return webhook
 
     @staticmethod
     def _unexpected_response_error(*, operation: str) -> RoomException:

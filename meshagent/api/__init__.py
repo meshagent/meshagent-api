@@ -1,4 +1,5 @@
 from .websocket_protocol import WebSocketClientProtocol
+from .queue_webhook import QueueWebhook as QueueWebhook
 from .room_server_client import (
     DatasetJson,
     DatasetRecord,
