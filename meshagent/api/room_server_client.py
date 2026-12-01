@@ -6146,7 +6146,8 @@ class _RestoreRequest(_TableRequest):
 
 
 class _ListVersionsRequest(_TableRequest):
-    pass
+    page_size: int
+    before_version: int | None = None
 
 
 class _ListIndexesRequest(_VersionedTableRequest):
@@ -6499,6 +6500,7 @@ class _DatasetTableVersionEntry(BaseModel):
 
 class _DatasetListVersionsResponse(BaseModel):
     versions: list[_DatasetTableVersionEntry]
+    next_before_version: int | None = Field(default=None, gt=0, strict=True)
 
     model_config = ConfigDict(extra="forbid")
 
@@ -8330,38 +8332,57 @@ class DatasetsClient:
         namespace: Optional[list[str]] = None,
         branch: Optional[str] = None,
     ) -> list["TableVersion"]:
-        response = await self._invoke(
-            operation="list_versions",
-            input={
-                "table": table,
-                "namespace": namespace,
-                "branch": branch,
-            },
+        operation = "list_versions"
+        request = _ListVersionsRequest(
+            table=table, namespace=namespace, branch=branch, page_size=100
         )
-        if not isinstance(response, JsonContent):
-            raise self._unexpected_response_error(operation="list_versions")
-        try:
-            payload = _DatasetListVersionsResponse.model_validate(response.json)
-        except ValidationError as exc:
-            raise self._unexpected_response_error(operation="list_versions") from exc
-        parsed_versions = list[TableVersion]()
-        for version in payload.versions:
+        versions: list[TableVersion] = []
+        while True:
             try:
-                metadata = json.loads(version.metadata_json)
-            except json.JSONDecodeError as exc:
-                raise self._unexpected_response_error(
-                    operation="list_versions"
-                ) from exc
-            parsed_versions.append(
-                TableVersion.model_validate(
-                    {
-                        "version": version.version,
-                        "timestamp": version.timestamp,
-                        "metadata": metadata,
-                    }
+                response = await self._invoke(
+                    operation=operation, input=request.model_dump()
                 )
-            )
-        return parsed_versions
+            except RoomException as exc:
+                if (
+                    request.before_version is not None
+                    or exc.code != ErrorCode.INVALID_REQUEST
+                    or str(exc) != "dataset tools do not accept additional properties"
+                ):
+                    raise
+                # Older Rust room servers reject the pagination fields.
+                response = await self._invoke(
+                    operation=operation,
+                    input=request.model_dump(exclude={"page_size", "before_version"}),
+                )
+            if not isinstance(response, JsonContent):
+                raise self._unexpected_response_error(operation=operation)
+            try:
+                payload = _DatasetListVersionsResponse.model_validate(response.json)
+                versions.extend(
+                    TableVersion.model_validate(
+                        {
+                            "version": version.version,
+                            "timestamp": version.timestamp,
+                            "metadata": json.loads(version.metadata_json),
+                        }
+                    )
+                    for version in payload.versions
+                )
+            except (ValidationError, json.JSONDecodeError) as exc:
+                raise self._unexpected_response_error(operation=operation) from exc
+            cursor = payload.next_before_version
+            if cursor is None:
+                return sorted(versions, key=lambda version: version.version)
+            if (
+                not payload.versions
+                or cursor != payload.versions[-1].version
+                or (
+                    request.before_version is not None
+                    and cursor >= request.before_version
+                )
+            ):
+                raise self._unexpected_response_error(operation=operation)
+            request.before_version = cursor
 
     async def create_index(
         self,
