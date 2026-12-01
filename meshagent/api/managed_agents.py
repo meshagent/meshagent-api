@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 
 import jsonschema
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from referencing.jsonschema import DRAFT202012
 
 
 class AllowedModel(BaseModel):
@@ -156,64 +157,18 @@ class ManagedAgentMetadata(BaseModel):
         return value.strip().lower()
 
 
-def _validate_python_tool_schema(schema: dict[str, Any], path: str = "input_schema"):
-    allowed = {
-        "type",
-        "title",
-        "description",
-        "properties",
-        "required",
-        "additionalProperties",
-        "items",
-        "$defs",
-        "$ref",
-        "anyOf",
-        "enum",
-        "const",
-        "format",
-        "pattern",
-        "minimum",
-        "maximum",
-        "exclusiveMinimum",
-        "exclusiveMaximum",
-        "multipleOf",
-        "minItems",
-        "maxItems",
-    }
-    if not isinstance(schema, dict):
-        raise ValueError(f"{path}: expected a schema object")
-    if not any(key in schema for key in ("type", "$ref", "anyOf")):
-        raise ValueError(f"{path}: schema requires type, $ref, or anyOf")
-    for key in schema:
-        if key not in allowed:
-            raise ValueError(f"{path}.{key}: unsupported strict-schema keyword")
-    if "$ref" in schema and (
-        not isinstance(schema["$ref"], str) or not schema["$ref"].startswith("#/$defs/")
+def _validate_tool_schema_references(schema: dict[str, Any] | bool) -> None:
+    if isinstance(schema, bool):
+        return
+    if schema.get("$schema", "https://json-schema.org/draft/2020-12/schema") != (
+        "https://json-schema.org/draft/2020-12/schema"
     ):
-        raise ValueError(f"{path}: only local $defs references are supported")
-    schema_type = schema.get("type")
-    if schema_type == "object" or (
-        isinstance(schema_type, list) and "object" in schema_type
-    ):
-        properties = schema.get("properties")
-        required = schema.get("required")
-        if schema.get("additionalProperties") is not False:
-            raise ValueError(f"{path}.additionalProperties must be false")
-        if not isinstance(properties, dict) or not isinstance(required, list):
-            raise ValueError(f"{path}: properties and required are required")
-        if not all(isinstance(name, str) for name in required) or (
-            len(set(required)) != len(required) or set(required) != set(properties)
-        ):
-            raise ValueError(f"{path}.required must list every property exactly once")
-    for key in ("properties", "$defs"):
-        children = schema.get(key, {})
-        if isinstance(children, dict):
-            for name, child in children.items():
-                _validate_python_tool_schema(child, f"{path}.{key}.{name}")
-    if "items" in schema:
-        _validate_python_tool_schema(schema["items"], f"{path}.items")
-    for index, child in enumerate(schema.get("anyOf", [])):
-        _validate_python_tool_schema(child, f"{path}.anyOf[{index}]")
+        raise ValueError("input_schema must use JSON Schema Draft 2020-12")
+    for key in ("$ref", "$dynamicRef"):
+        if key in schema and not schema[key].startswith("#"):
+            raise ValueError("input_schema supports only local schema references")
+    for child in DRAFT202012.subresources_of(schema):
+        _validate_tool_schema_references(child)
 
 
 class ManagedAgentPythonTool(BaseModel):
@@ -238,15 +193,13 @@ class ManagedAgentPythonTool(BaseModel):
     @field_validator("input_schema")
     @classmethod
     def validate_input_schema(cls, value: dict[str, Any]) -> dict[str, Any]:
-        if "anyOf" in value:
-            raise ValueError("root anyOf is not supported")
         if value.get("type") != "object":
             raise ValueError("input_schema must be an object schema")
         try:
             jsonschema.Draft202012Validator.check_schema(value)
         except jsonschema.SchemaError as error:
             raise ValueError(f"invalid input_schema: {error.message}") from error
-        _validate_python_tool_schema(value)
+        _validate_tool_schema_references(value)
         return value
 
 

@@ -7,21 +7,25 @@ from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from typing import TYPE_CHECKING
 
 import aiohttp
+from pydantic import ValidationError
 
 from meshagent.api.error_codes import ErrorCode
 from meshagent.api.messaging import (
     Content,
+    ErrorContent,
     _ControlContent,
     unpack_content_parts,
     unpack_message,
 )
 from meshagent.api.room_server_client import RoomException
+from meshagent.api.scheduled_task_runs import ScheduledScriptDiagnostic
 
 if TYPE_CHECKING:
     from meshagent.api.client import Meshagent
 
 TOOLKIT_CONTENT_TYPE = "application/vnd.meshagent.tool-content"
 TOOLKIT_WS_PROTOCOL = "meshagent.toolkit.v1"
+TOOLKIT_DEBUG_HEADER = "X-MeshAgent-Toolkit-Debug"
 TOOLKIT_CONTENT_TYPES = frozenset(
     {"binary", "empty", "error", "file", "json", "link", "text"}
 )
@@ -38,11 +42,45 @@ _HTTP_ERRORS = {
 
 class RoomToolkitError(RoomException):
     def __init__(
-        self, status_code: int, message: str, error_code: str | None = None
+        self,
+        status_code: int,
+        message: str,
+        error_code: str | None = None,
+        *,
+        diagnostic: ScheduledScriptDiagnostic | None = None,
+        content: ErrorContent | None = None,
     ) -> None:
         default_error_code, legacy_code = _HTTP_ERRORS.get(status_code, (None, None))
         self.error_code = error_code or default_error_code
+        self.diagnostic = diagnostic
+        self.content = content
         super().__init__(message, status_code=status_code, code=legacy_code)
+
+
+def _toolkit_error(status: int, failure: object, fallback: str) -> RoomToolkitError:
+    error = failure if isinstance(failure, dict) else {}
+    message, code = error.get("message"), error.get("code")
+    diagnostic = None
+    if error.get("diagnostic") is not None:
+        try:
+            diagnostic = ScheduledScriptDiagnostic.model_validate(error["diagnostic"])
+        except ValidationError:
+            pass
+    content = error.get("content")
+    error_content = (
+        ErrorContent.unpack(header=content, payload=b"")
+        if isinstance(content, dict)
+        and content.get("type") == "error"
+        and isinstance(content.get("text"), str)
+        else None
+    )
+    return RoomToolkitError(
+        status,
+        message if isinstance(message, str) else fallback,
+        code if isinstance(code, str) else None,
+        diagnostic=diagnostic,
+        content=error_content,
+    )
 
 
 async def check_toolkit_response(response: aiohttp.ClientResponse) -> None:
@@ -53,14 +91,10 @@ async def check_toolkit_response(response: aiohttp.ClientResponse) -> None:
     except (ValueError, aiohttp.ClientError):
         payload = None
     failure = payload.get("error") if isinstance(payload, dict) else None
-    message = failure.get("message") if isinstance(failure, dict) else None
-    code = failure.get("code") if isinstance(failure, dict) else None
-    raise RoomToolkitError(
+    raise _toolkit_error(
         response.status,
-        message
-        if isinstance(message, str)
-        else f"Toolkit request failed (HTTP {response.status})",
-        code if isinstance(code, str) else None,
+        failure,
+        f"Toolkit request failed (HTTP {response.status})",
     )
 
 
@@ -150,10 +184,10 @@ def _require_close(header: dict) -> None:
     if header.get("type") != "control" or header.get("method") != "close":
         raise RoomException("Toolkit returned an unexpected frame")
     if error := header.get("error"):
-        raise RoomToolkitError(
+        raise _toolkit_error(
             error.get("status", 502),
-            error.get("message") or "Toolkit invocation failed",
-            error.get("code"),
+            error,
+            "Toolkit invocation failed",
         )
     if header.get("status_code", 1000) != 1000:
         raise RoomException("Toolkit stream failed")
@@ -206,8 +240,11 @@ async def invoke_toolkit(
     tool_input: Content | AsyncIterable[Content],
     *,
     websocket: bool,
+    debug: bool = False,
 ) -> Content | AsyncIterator[Content]:
     headers = client._get_consistency_headers()
+    if debug:
+        headers[TOOLKIT_DEBUG_HEADER] = "true"
     if token is not None:
         headers["Authorization"] = f"Bearer {token}"
     if websocket:

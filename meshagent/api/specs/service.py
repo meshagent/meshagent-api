@@ -240,6 +240,7 @@ class ServiceFileSpec(BaseModel):
 
 
 ANNOTATION_SERVICE_ID = "meshagent.service.id"
+ANNOTATION_TOOLKIT_DEBUG = "meshagent.toolkit.debug"
 ANNOTATION_SERVICE_README = "meshagent.service.readme"
 
 ANNOTATION_AGENT_TYPE = "meshagent.agent.type"

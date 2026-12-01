@@ -172,6 +172,7 @@ type DatasetJsonValue = (
 )
 
 TOOL_SEARCH_ANNOTATION = "meshagent.tool_search"
+TOOLKIT_VALIDATES_INPUT_ANNOTATION = "meshagent.toolkit.validates_input"
 
 
 def _normalize_dataset_json_value(
@@ -2330,6 +2331,7 @@ class RoomClient:
         input: str | dict | Content | AsyncIterable[Content] | None = None,
         participant_id: Optional[str] = None,
         on_behalf_of_id: Optional[str] = None,
+        debug: bool = False,
         _after_send: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> Content | AsyncIterator[Content]:
@@ -2354,6 +2356,8 @@ class RoomClient:
             "participant_id": participant_id,
             "on_behalf_of_id": on_behalf_of_id,
         }
+        if debug:
+            request_payload["debug"] = True
 
         request_stream_parts: AsyncIterable[Content] | None = None
         invoke_data: bytes | None = None

@@ -328,32 +328,40 @@ def test_embedded_python_tool_round_trip():
         ManagedAgentSpec.model_validate({**spec.model_dump(), "tools": [tool, tool]})
 
 
+def test_python_tool_accepts_optional_properties_and_standard_schema_keywords():
+    from meshagent.api.managed_agents import ManagedAgentPythonTool
+
+    tool = ManagedAgentPythonTool(
+        name="lookup",
+        input_schema={
+            "type": "object",
+            "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "options": {
+                    "type": "object",
+                    "additionalProperties": {"type": "integer"},
+                },
+                "alias": {"$ref": "#/$defs/alias"},
+            },
+            "required": ["id"],
+            "$defs": {"alias": {"type": "string"}},
+            "anyOf": [{"required": ["id"]}, {"required": ["alias"]}],
+        },
+        source="async def lookup(args): return args",
+    )
+    assert tool.input_schema["required"] == ["id"]
+    assert "strict" not in tool.model_dump()
+
+
 @pytest.mark.parametrize(
     "schema",
     [
-        {"type": "object", "properties": {}, "required": []},
-        {
-            "type": "object",
-            "properties": {"id": {"type": "string"}},
-            "required": [],
-            "additionalProperties": False,
-        },
-        {
-            "type": "object",
-            "properties": {"nested": {"type": "object"}},
-            "required": ["nested"],
-            "additionalProperties": False,
-        },
-        {
-            "type": "object",
-            "$ref": "https://example.com/schema",
-            "properties": {},
-            "required": [],
-            "additionalProperties": False,
-        },
+        {"type": "object", "required": ["id", "id"]},
+        {"type": "object", "anyOf": [{"$ref": "https://example.com/schema"}]},
+        {"type": "object", "additionalProperties": {"$dynamicRef": "file:///schema"}},
     ],
 )
-def test_python_tools_reject_non_strict_schema(schema):
+def test_python_tools_reject_invalid_schemas_and_external_references(schema):
     from meshagent.api.managed_agents import ManagedAgentPythonTool
 
     with pytest.raises(ValidationError):

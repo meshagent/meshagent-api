@@ -530,6 +530,7 @@ class RoomToolkitRestClient:
         input: Content | AsyncIterable[Content] | dict | str | None = None,
         *,
         transport: Literal["sse", "websocket"] | None = None,
+        debug: bool = False,
     ) -> Content | AsyncIterator[Content]:
         """Invoke a deployed tool without opening a room protocol session."""
         tool_input = (
@@ -544,6 +545,7 @@ class RoomToolkitRestClient:
             self._room._toolkit_credential(),
             tool_input,
             websocket=websocket,
+            debug=debug,
         )
 
 
