@@ -1146,6 +1146,7 @@ class ProjectInfo(BaseModel):
 
 class CreateProjectRequest(BaseModel):
     name: str
+    offer_code: str | None = None
 
 
 class ProjectsPage(BaseModel):
@@ -1488,22 +1489,51 @@ class Meshagent:
                 )
             return await resp.read()
 
-    async def create_project(self, name: str) -> ProjectInfo:
+    async def create_project(
+        self, name: str, *, offer_code: str | None = None
+    ) -> ProjectInfo:
         """
         Corresponds to: POST /accounts/projects
-        Body: { "name": "<name>" }
+        Body: { "name": "<name>", "offer_code": "<optional code>" }
         Returns { "id", "owner_user_id", "name", "project_key" } on success.
         """
         url = f"{self.base_url}/accounts/projects"
-        request = CreateProjectRequest(name=name)
+        request = CreateProjectRequest(name=name, offer_code=offer_code)
 
         async with self._session.post(
             url,
             headers=self._get_headers(),
-            json=request.model_dump(mode="json"),
+            json=request.model_dump(mode="json", exclude_none=True),
         ) as resp:
+            if offer_code is not None:
+                await self._raise_for_signup_offer_status(resp)
             await self._raise_for_status(resp)
             return await self._read_model(resp, ProjectInfo)
+
+    @staticmethod
+    async def _raise_for_signup_offer_status(resp: aiohttp.ClientResponse) -> None:
+        if (
+            resp.status not in (400, 404, 409)
+            or resp.content_type != "application/json"
+        ):
+            return
+        try:
+            payload = await resp.json()
+        except ValueError:
+            return
+        error = payload.get("error") if isinstance(payload, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        if isinstance(message, str) and message:
+            raise RoomException(message, status_code=resp.status)
+
+    async def redeem_signup_offer(self, project_id: str, code: str) -> None:
+        """POST /accounts/projects/{project_id}/signup-offer"""
+        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/signup-offer"
+        async with self._session.post(
+            url, headers=self._get_headers(), json={"code": code}
+        ) as resp:
+            await self._raise_for_signup_offer_status(resp)
+            await self._raise_for_status(resp)
 
     async def add_user_to_project(
         self,
@@ -2031,9 +2061,9 @@ class Meshagent:
 
     async def get_balance(self, project_id: str) -> Balance:
         """GET /accounts/projects/{project_id}/balance"""
-        url = f"{self.base_url}/accounts/projects/{project_id}/balance"
+        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/balance"
         async with self._session.get(url, headers=self._get_headers()) as resp:
-            await self._ensure_success(resp, action="fetch balance")
+            await self._raise_for_status(resp)
             data = await resp.json()
             try:
                 return Balance.model_validate(data)
