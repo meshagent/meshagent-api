@@ -56,6 +56,8 @@ def _custom_domain_payload(domain: str = "docs.example.com") -> dict:
 
 
 class _FakeResponse:
+    content_type = "application/json"
+
     def __init__(self, *, status: int, payload: dict):
         self.status = status
         self._payload = payload
@@ -122,6 +124,59 @@ class _FakeSession:
 
     async def close(self):
         self.closed = True
+
+
+@pytest.mark.asyncio
+async def test_project_offer_code_creation_and_redemption() -> None:
+    from meshagent.api import RoomException
+
+    project = {"id": "project-1", "name": "Test"}
+    session = _FakeSession(
+        [
+            _FakeResponse(status=200, payload=project),
+            _FakeResponse(status=200, payload=project),
+            _FakeResponse(status=204, payload={}),
+            _FakeResponse(
+                status=409,
+                payload={
+                    "error": {
+                        "code": "offer_code_already_used",
+                        "message": "This offer code has already been used.",
+                    }
+                },
+            ),
+        ]
+    )
+    async with Meshagent(
+        base_url="https://example.test", token="token", session=session
+    ) as client:
+        await client.create_project("Test")
+        await client.create_project("Test", offer_code="WELCOME")
+        await client.redeem_signup_offer("project-1", "WELCOME")
+        with pytest.raises(
+            RoomException, match="This offer code has already been used"
+        ) as error:
+            await client.redeem_signup_offer("project-1", "WELCOME")
+
+    assert error.value.status_code == 409
+    assert session.calls == [
+        ("post", "https://example.test/accounts/projects", {"name": "Test"}),
+        (
+            "post",
+            "https://example.test/accounts/projects",
+            {"name": "Test", "offer_code": "WELCOME"},
+        ),
+        (
+            "post",
+            "https://example.test/accounts/projects/project-1/signup-offer",
+            {"code": "WELCOME"},
+        ),
+        (
+            "post",
+            "https://example.test/accounts/projects/project-1/signup-offer",
+            {"code": "WELCOME"},
+        ),
+    ]
 
 
 @pytest.mark.asyncio
