@@ -564,6 +564,14 @@ class RouteAgentBackendSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     name: str
+    room_name: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        result = handler(self)
+        if self.room_name is None:
+            result.pop("room_name", None)
+        return result
 
 
 class RouteBackendSpec(BaseModel):

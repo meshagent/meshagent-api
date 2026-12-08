@@ -578,6 +578,27 @@ class ManagedAgent(BaseModel):
     id: str
     name: str
     configuration: ManagedAgentSpec
+    room_id: str | None = None
+
+    @property
+    def files_name(self) -> str:
+        return self.name if self.room_id is None else f"~{self.id}"
+
+    @property
+    def session_name(self) -> str:
+        return self.name if self.room_id is None else f"agent:{self.id}"
+
+
+class RoomManagedAgentStatus(BaseModel):
+    id: str
+    desired_generation: int
+    applied_generation: int
+    deleting: bool
+    error: str | None = None
+
+    @property
+    def ready(self) -> bool:
+        return not self.deleting and self.applied_generation == self.desired_generation
 
 
 Agent = ManagedAgent
@@ -2441,15 +2462,10 @@ class Meshagent:
         agent_name: str,
         *,
         limit: int = 25,
+        room_name: str | None = None,
     ) -> list[RoomSession]:
-        """
-        Corresponds to: GET /accounts/projects/{project_id}/agents/{agent_name}/sessions
-        Returns a JSON dict: { "sessions": [...] }
-        """
-        url = (
-            f"{self.base_url}/accounts/projects/{project_id}/agents/"
-            f"{quote(agent_name, safe='')}/sessions"
-        )
+        """List recent sessions for a project or room managed agent."""
+        url = f"{self._agents_url(project_id, room_name)}/{quote(agent_name, safe='')}/sessions"
         params: dict[str, str] = {"limit": str(limit)}
 
         async with self._session.get(
@@ -5111,21 +5127,40 @@ class Meshagent:
         )
         return page.members
 
+    def _agents_url(self, project_id: str, room_name: str | None) -> str:
+        path = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}"
+        if room_name is not None:
+            path += f"/rooms/{quote(room_name, safe='')}"
+        return f"{path}/agents"
+
+    @staticmethod
+    def _agent_write_configuration(
+        configuration: ManagedAgentSpec, room_name: str | None
+    ) -> dict[str, Any]:
+        values = configuration.model_dump(mode="json")
+        if (
+            room_name is not None
+            and "thread_isolation" not in configuration.model_fields_set
+        ):
+            values.pop("thread_isolation")
+        return values
+
     async def create_agent(
         self,
         *,
         project_id: str,
         configuration: ManagedAgentSpec,
         if_not_exists: bool = False,
+        room_name: str | None = None,
     ) -> ManagedAgent:
         """
         POST /accounts/projects/{project_id}/agents
         Body: { "configuration": ManagedAgentSpec, "if_not_exists?": bool }
         Returns Agent.
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/agents"
+        url = self._agents_url(project_id, room_name)
         payload = {
-            "configuration": configuration.model_dump(mode="json"),
+            "configuration": self._agent_write_configuration(configuration, room_name),
             "if_not_exists": bool(if_not_exists),
         }
         async with self._session.post(
@@ -5137,14 +5172,16 @@ class Meshagent:
             except ValidationError as exc:
                 raise RoomException(f"Invalid agent payload: {exc}") from exc
 
-    async def get_agent(self, *, project_id: str, name: str) -> ManagedAgent:
+    async def get_agent(
+        self, *, project_id: str, name: str, room_name: str | None = None
+    ) -> ManagedAgent:
         """
         GET /accounts/projects/{project_id}/agents/{agent_name}
         Returns Agent.
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/agents/{name}"
+        url = f"{self._agents_url(project_id, room_name)}/{quote(name, safe='')}"
         async with self._session.get(url, headers=self._get_headers()) as resp:
-            if resp.status == 404:
+            if resp.status == 404 and room_name is None:
                 raise RoomException("agent not found")
             await self._raise_for_status(resp)
             try:
@@ -5152,20 +5189,29 @@ class Meshagent:
             except ValidationError as exc:
                 raise RoomException(f"Invalid agent payload: {exc}") from exc
 
+    async def get_room_agent_status(
+        self, *, project_id: str, room_name: str, name: str
+    ) -> RoomManagedAgentStatus:
+        url = f"{self._agents_url(project_id, room_name)}/{quote(name, safe='')}/status"
+        async with self._session.get(url, headers=self._get_headers()) as resp:
+            await self._raise_for_status(resp)
+            return RoomManagedAgentStatus.model_validate(await resp.json())
+
     async def update_agent(
         self,
         *,
         project_id: str,
         agent_id: str,
         configuration: ManagedAgentSpec,
+        room_name: str | None = None,
     ) -> None:
         """
         PUT /accounts/projects/{project_id}/agents/{agent_id}
         Body: { "configuration": ManagedAgentSpec }
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/agents/{agent_id}"
+        url = f"{self._agents_url(project_id, room_name)}/{quote(agent_id, safe='')}"
         payload: dict[str, Any] = {
-            "configuration": configuration.model_dump(mode="json")
+            "configuration": self._agent_write_configuration(configuration, room_name)
         }
 
         async with self._session.put(
@@ -5173,11 +5219,13 @@ class Meshagent:
         ) as resp:
             await self._raise_for_status(resp)
 
-    async def delete_agent(self, *, project_id: str, agent_id: str) -> None:
+    async def delete_agent(
+        self, *, project_id: str, agent_id: str, room_name: str | None = None
+    ) -> None:
         """
         DELETE /accounts/projects/{project_id}/agents/{agent_id}
         """
-        url = f"{self.base_url}/accounts/projects/{project_id}/agents/{agent_id}"
+        url = f"{self._agents_url(project_id, room_name)}/{quote(agent_id, safe='')}"
         async with self._session.delete(url, headers=self._get_headers()) as resp:
             await self._raise_for_status(resp)
 
@@ -5209,12 +5257,15 @@ class Meshagent:
         project_id: str,
         agent: str,
         email: str | None = None,
+        room_name: str | None = None,
     ) -> AgentConnectionInfo:
         """
         POST /accounts/projects/{project_id}/agents/{agent_name}/connect
         Returns: { "jwt", "agent_name", "project_id", "agent_url" }
         """
-        url = f"{self.base_url}/accounts/projects/{quote(project_id, safe='')}/agents/{quote(agent, safe='')}/connect"
+        url = (
+            f"{self._agents_url(project_id, room_name)}/{quote(agent, safe='')}/connect"
+        )
         payload = {} if email is None else {"email": email}
         async with self._session.post(
             url, headers=self._get_headers(), json=payload
@@ -5313,6 +5364,7 @@ class Meshagent:
         continuation_token: str | None = None,
         filter: Optional[str] = None,
         view: str | None = None,
+        room_name: str | None = None,
     ) -> List[ManagedAgent]:
         """
         GET /accounts/projects/{project_id}/agents?page_size=&continuation_token=&filter=&view=
@@ -5324,6 +5376,7 @@ class Meshagent:
             continuation_token=continuation_token,
             filter=filter,
             view=view,
+            room_name=room_name,
         )
         return page.agents
 
@@ -5335,6 +5388,7 @@ class Meshagent:
         continuation_token: str | None = None,
         filter: Optional[str] = None,
         view: str | None = None,
+        room_name: str | None = None,
     ) -> AgentsPage:
         """
         GET /accounts/projects/{project_id}/agents?page_size=&continuation_token=&filter=&view=
@@ -5347,7 +5401,7 @@ class Meshagent:
             params["filter"] = filter
         if view is not None:
             params["view"] = view
-        url = f"{self.base_url}/accounts/projects/{project_id}/agents"
+        url = self._agents_url(project_id, room_name)
         async with self._session.get(
             url, headers=self._get_headers(), params=params
         ) as resp:

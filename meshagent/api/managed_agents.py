@@ -137,11 +137,26 @@ class ManagedAgentMCPToolkit(ManagedAgentToolkit):
     servers: list[ManagedAgentMCPServer]
 
 
+class ManagedAgentRoomToolkit(ManagedAgentToolkit):
+    type: Literal["room"] = "room"
+    allowed_toolkits: list[str] = Field(min_length=1)
+
+    @field_validator("allowed_toolkits")
+    @classmethod
+    def validate_names(cls, names: list[str]) -> list[str]:
+        if any(not name or name != name.strip() for name in names):
+            raise ValueError("room toolkit names must be non-empty and trimmed")
+        if len(names) != len(set(names)) or ("*" in names and len(names) != 1):
+            raise ValueError("use unique room toolkit names or '*' on its own")
+        return names
+
+
 ManagedToolkit = Annotated[
     ManagedAgentWebSearch
     | ManagedAgentWebFetch
     | ManagedAgentImageGeneration
-    | ManagedAgentMCPToolkit,
+    | ManagedAgentMCPToolkit
+    | ManagedAgentRoomToolkit,
     Field(discriminator="type"),
 ]
 
@@ -484,6 +499,19 @@ class ManagedAgentSpec(BaseModel):
         if len(set(names)) != len(names):
             raise ValueError("duplicate Python tool name")
         return value
+
+    @field_validator("toolkits")
+    @classmethod
+    def validate_room_toolkit(cls, toolkits: list[ManagedToolkit] | None):
+        if (
+            toolkits is not None
+            and sum(
+                isinstance(toolkit, ManagedAgentRoomToolkit) for toolkit in toolkits
+            )
+            > 1
+        ):
+            raise ValueError("only one room toolkit allowlist is supported")
+        return toolkits
 
     @model_validator(mode="after")
     def validate_environment(self) -> ManagedAgentSpec:
