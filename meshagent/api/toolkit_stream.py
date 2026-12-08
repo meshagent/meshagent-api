@@ -5,14 +5,21 @@ import base64
 import json
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from typing import TYPE_CHECKING
+from urllib.parse import quote
 
 import aiohttp
 from pydantic import ValidationError
 
 from meshagent.api.error_codes import ErrorCode
 from meshagent.api.messaging import (
+    BinaryContent,
     Content,
+    EmptyContent,
     ErrorContent,
+    FileContent,
+    JsonContent,
+    LinkContent,
+    TextContent,
     _ControlContent,
     unpack_content_parts,
     unpack_message,
@@ -240,6 +247,7 @@ async def invoke_toolkit(
     tool_input: Content | AsyncIterable[Content],
     *,
     websocket: bool,
+    native_http: bool = False,
     debug: bool = False,
 ) -> Content | AsyncIterator[Content]:
     headers = client._get_consistency_headers()
@@ -267,6 +275,55 @@ async def invoke_toolkit(
         return await _result(_websocket(socket, tool_input))
     if not isinstance(tool_input, Content):
         raise ValueError("Streamed tool input requires WebSocket")
+    if native_http:
+        if isinstance(tool_input, JsonContent):
+            headers["Content-Type"] = "application/json"
+            body = json.dumps(tool_input.json).encode()
+        elif isinstance(tool_input, TextContent):
+            headers["Content-Type"] = "text/plain; charset=utf-8"
+            body = tool_input.text.encode()
+        elif isinstance(tool_input, FileContent):
+            headers["Content-Type"] = tool_input.mime_type
+            headers["Content-Disposition"] = (
+                f"attachment; filename*=UTF-8''{quote(tool_input.name, safe='')}"
+            )
+            body = tool_input.data
+        elif isinstance(tool_input, BinaryContent) and not tool_input.headers:
+            headers["Content-Type"] = "application/octet-stream"
+            body = tool_input.data
+        else:
+            headers["Content-Type"] = TOOLKIT_CONTENT_TYPE
+            body = validated_frame(tool_input)
+        headers["Accept"] = "*/*"
+        async with client._session.post(
+            url, headers=headers, data=body, allow_redirects=False
+        ) as response:
+            await check_toolkit_response(response)
+            if response.status == 204:
+                return EmptyContent()
+            kind = response.content_type
+            disposition = response.content_disposition
+            if disposition is not None and disposition.filename is not None:
+                return FileContent(
+                    name=disposition.filename,
+                    mime_type=kind,
+                    data=await response.read(),
+                )
+            if kind == "application/json":
+                return JsonContent(json=await response.json())
+            if kind == "text/plain":
+                return TextContent(text=await response.text())
+            if kind == "application/octet-stream":
+                return BinaryContent(data=await response.read())
+            if kind == "application/linkset+json":
+                link = (await response.json())["linkset"][0]["item"][0]
+                return LinkContent(url=link["href"], name=link.get("title", ""))
+            if kind == "application/problem+json":
+                problem = await response.json()
+                return ErrorContent(text=problem["detail"], code=problem.get("code"))
+            if kind == TOOLKIT_CONTENT_TYPE:
+                return unpack_content_parts(*unpack_message(await response.read()))
+            raise RoomException("Unexpected toolkit HTTP response media type")
     response = await client._session.post(
         url,
         headers={
