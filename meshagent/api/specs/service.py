@@ -491,6 +491,27 @@ class ScheduledTaskQueueSpec(BaseModel):
         return self
 
 
+class RunAsHttpConnection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    auth: Literal["run_as"]
+    base_path: str
+
+    @field_validator("base_path")
+    @classmethod
+    def validate_base_path(cls, value: str) -> str:
+        if not re.fullmatch(r"/(?:[A-Za-z0-9._~:-]+/)*[A-Za-z0-9._~:-]*", value) or any(
+            segment in {".", ".."} for segment in value.split("/")
+        ):
+            raise ValueError(
+                "base_path must be a canonical absolute MeshAgent API path"
+            )
+        return value
+
+
+ToolkitHttpConnection = ManagedAgentHttpConnection | RunAsHttpConnection
+
+
 class ScheduledTaskScriptSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -500,7 +521,7 @@ class ScheduledTaskScriptSpec(BaseModel):
         default="run", pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=64
     )
     run_as: ServiceRunAs | None = None
-    connections: dict[str, ManagedAgentHttpConnection] = Field(default_factory=dict)
+    connections: dict[str, ToolkitHttpConnection] = Field(default_factory=dict)
     environment: list[ManagedAgentEnvironmentVariable] = Field(
         default_factory=list, max_length=64
     )
@@ -874,7 +895,7 @@ class ToolkitServiceSpec(BaseModel):
 
     tools: list[ManagedAgentPythonTool] = Field(min_length=1)
     run_as: ServiceRunAs | None = None
-    connections: dict[str, ManagedAgentHttpConnection] = Field(default_factory=dict)
+    connections: dict[str, ToolkitHttpConnection] = Field(default_factory=dict)
     environment: list[ManagedAgentEnvironmentVariable] = Field(
         default_factory=list, max_length=64
     )
@@ -894,11 +915,19 @@ class ToolkitServiceSpec(BaseModel):
                 "secret environment variables require run_as with secrets:read"
             )
         if "secrets:proxy" not in scopes and any(
-            connection.use_proxy_secret is not None
-            or any(header.secret is not None for header in connection.headers)
+            isinstance(connection, ManagedAgentHttpConnection)
+            and (
+                connection.use_proxy_secret is not None
+                or any(header.secret is not None for header in connection.headers)
+            )
             for connection in self.connections.values()
         ):
             raise ValueError("secret connections require run_as with secrets:proxy")
+        if self.run_as is None and any(
+            isinstance(connection, RunAsHttpConnection)
+            for connection in self.connections.values()
+        ):
+            raise ValueError("authenticated MeshAgent connections require run_as")
         return self
 
 
