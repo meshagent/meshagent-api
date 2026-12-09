@@ -7,12 +7,13 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
-from typing import Any, Optional, Literal
+from typing import Any, Optional, Literal, NamedTuple
 from datetime import datetime, timezone
 import re
 from croniter import CroniterBadCronError, croniter
 from meshagent.api.participant_token import ApiScope
 from meshagent.api.oauth import OAuthClientConfig
+from meshagent.api.oauth_scopes import FULL_OAUTH_SCOPES
 from meshagent.api.agent_content import AgentInputContent
 from meshagent.api.managed_agents import (
     ManagedAgentEnvironmentVariable,
@@ -109,9 +110,10 @@ class ServiceRunAs(BaseModel):
         ..., description="the service account email this service runs as"
     )
     scopes: list[str] = Field(
-        default_factory=lambda: ["secrets:proxy"],
+        default_factory=lambda: ["*"],
         description=(
-            "OAuth scopes to grant to the runtime service account token. "
+            "OAuth scope limits for the runtime service account token. "
+            "Omit or use '*' to allow every project scope permitted by the account's roles. "
             "The project scope is always added by the server."
         ),
     )
@@ -123,6 +125,13 @@ class ServiceRunAs(BaseModel):
         if normalized == "":
             raise ValueError("run_as.email must not be empty")
         return normalized
+
+    @field_validator(
+        "scopes", mode="before", json_schema_input_type=list[str] | Literal["*"]
+    )
+    @classmethod
+    def accept_scope_wildcard(cls, value: object) -> object:
+        return ["*"] if value == "*" else value
 
     @field_validator("scopes")
     @classmethod
@@ -137,6 +146,17 @@ class ServiceRunAs(BaseModel):
                 normalized_scopes.append(normalized_scope)
                 seen.add(normalized_scope)
         return normalized_scopes
+
+    def effective_scopes(self) -> tuple[str, ...]:
+        if "*" in self.scopes:
+            return tuple(
+                dict.fromkeys(
+                    scope
+                    for scope in (*FULL_OAUTH_SCOPES, *self.scopes)
+                    if scope not in {"*", "project/*"}
+                )
+            )
+        return tuple(self.scopes)
 
 
 class EnvironmentVariable(BaseModel):
@@ -241,6 +261,8 @@ class ServiceFileSpec(BaseModel):
 
 ANNOTATION_SERVICE_ID = "meshagent.service.id"
 ANNOTATION_TOOLKIT_DEBUG = "meshagent.toolkit.debug"
+ANNOTATION_SCRIPTING_MEMORY_LIMIT = "meshagent.scripting.memory_limit"
+ANNOTATION_SCRIPTING_TIMEOUT = "meshagent.scripting.timeout"
 ANNOTATION_SERVICE_README = "meshagent.service.readme"
 
 ANNOTATION_AGENT_TYPE = "meshagent.agent.type"
@@ -813,6 +835,40 @@ class ExternalServiceSpec(BaseModel):
     url: Optional[str] = None
 
 
+class ToolkitExecutionLimits(NamedTuple):
+    memory_limit_bytes: int
+    timeout_seconds: int
+
+    @classmethod
+    def from_annotations(
+        cls, annotations: dict[str, str] | None
+    ) -> "ToolkitExecutionLimits":
+        annotations = annotations or {}
+        memory_limit = 64 * 1024
+        timeout = 120
+        if (value := annotations.get(ANNOTATION_SCRIPTING_MEMORY_LIMIT)) is not None:
+            match = re.fullmatch(
+                r"([0-9]+)\s*(b|k(?:i?b)?|m(?:i?b)?)?", value.strip().lower()
+            )
+            if match is not None:
+                amount, unit = match.groups()
+                power = {"k": 1, "m": 2}.get((unit or "b")[0], 0)
+                memory_limit = int(amount) * 1024**power
+            if match is None or not 1 <= memory_limit <= 64 * 1024 * 1024:
+                raise ValueError(
+                    f"{ANNOTATION_SCRIPTING_MEMORY_LIMIT} must be between 1 byte and 64 MiB"
+                )
+        if (value := annotations.get(ANNOTATION_SCRIPTING_TIMEOUT)) is not None:
+            match = re.fullmatch(r"([0-9]+)\s*s?", value.strip().lower())
+            if match is not None:
+                timeout = int(match[1])
+            if match is None or not 1 <= timeout <= 120:
+                raise ValueError(
+                    f"{ANNOTATION_SCRIPTING_TIMEOUT} must be between 1 and 120 seconds"
+                )
+        return cls(memory_limit, timeout)
+
+
 class ToolkitServiceSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -830,7 +886,7 @@ class ToolkitServiceSpec(BaseModel):
         if len({entry.name for entry in self.environment}) != len(self.environment):
             raise ValueError("duplicate environment variable name")
 
-        scopes = self.run_as.scopes if self.run_as is not None else ()
+        scopes = self.run_as.effective_scopes() if self.run_as is not None else ()
         if "secrets:read" not in scopes and any(
             entry.secret is not None for entry in self.environment
         ):
@@ -885,12 +941,12 @@ class ServiceSpec(BaseModel):
 
     @model_validator(mode="after")
     def validate_toolkit_backend(self) -> "ServiceSpec":
-        if self.toolkit is not None and (
-            self.container is not None or self.external is not None
-        ):
-            raise ValueError(
-                "toolkit services cannot also specify container or external"
-            )
+        if self.toolkit is not None:
+            if self.container is not None or self.external is not None:
+                raise ValueError(
+                    "toolkit services cannot also specify container or external"
+                )
+            ToolkitExecutionLimits.from_annotations(self.metadata.annotations)
         return self
 
     @staticmethod

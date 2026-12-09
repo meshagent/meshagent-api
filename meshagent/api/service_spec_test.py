@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from pydantic import ValidationError
 
@@ -7,6 +9,8 @@ from meshagent.api.agent_content import (
 )
 from meshagent.api.room_ports import ROOM_INTERNAL_API_PORT
 from meshagent.api.specs.service import (
+    ANNOTATION_SCRIPTING_MEMORY_LIMIT,
+    ANNOTATION_SCRIPTING_TIMEOUT,
     EnvironmentVariable,
     PortSpec,
     RouteContentSpec,
@@ -15,9 +19,24 @@ from meshagent.api.specs.service import (
     RouteSpec,
     SecretValue,
     ServiceFileSpec,
+    ServiceRunAs,
     ServiceSpec,
     ServiceTemplateSpec,
+    ToolkitExecutionLimits,
 )
+
+
+@pytest.mark.parametrize("scopes", ["*", ["*"], [], ["secrets:read"]])
+def test_service_run_as_scopes_preserve_explicit_limits(scopes):
+    identity = ServiceRunAs.model_validate(
+        {"email": "worker@example.test", "scopes": scopes}
+    )
+    if identity.scopes == ["*"]:
+        assert "llm:invoke" in identity.effective_scopes()
+        assert "rooms:read" in identity.effective_scopes()
+        assert "project/*" not in identity.effective_scopes()
+    else:
+        assert identity.effective_scopes() == tuple(scopes)
 
 
 def test_toolkit_service_manifest_round_trips_as_typed_tools():
@@ -43,6 +62,32 @@ toolkit:
 """)
     payload = service.model_dump(mode="json", exclude_none=True)
     assert ServiceSpec.model_validate(payload) == service
+    assert ToolkitExecutionLimits.from_annotations(service.metadata.annotations) == (
+        65536,
+        120,
+    )
+    payload["metadata"]["annotations"] = {
+        ANNOTATION_SCRIPTING_MEMORY_LIMIT: "64MB",
+        ANNOTATION_SCRIPTING_TIMEOUT: "15s",
+    }
+    configured = ServiceSpec.model_validate(payload)
+    assert ToolkitExecutionLimits.from_annotations(configured.metadata.annotations) == (
+        64 * 1024 * 1024,
+        15,
+    )
+    for key, value in [
+        (ANNOTATION_SCRIPTING_MEMORY_LIMIT, "65MiB"),
+        (ANNOTATION_SCRIPTING_MEMORY_LIMIT, "0"),
+        (ANNOTATION_SCRIPTING_TIMEOUT, "121s"),
+        (ANNOTATION_SCRIPTING_TIMEOUT, "0"),
+    ]:
+        with pytest.raises(ValidationError, match=re.escape(key)):
+            ServiceSpec.model_validate(
+                {
+                    **payload,
+                    "metadata": {"name": "helpers", "annotations": {key: value}},
+                }
+            )
     assert "runtime" not in payload["toolkit"]
     assert service.toolkit.tools[0].type == "python"
     assert service.toolkit.environment[0].secret.id == "secret-1"
@@ -284,7 +329,10 @@ def test_secret_value_environment_accepts_container_run_as() -> None:
     assert service.container is not None
     assert service.container.run_as is not None
     assert service.container.run_as.email == "agent@example.com"
-    assert service.container.run_as.scopes == ["secrets:proxy"]
+    assert service.container.run_as.scopes == ["*"]
+    assert "llm:invoke" in service.container.run_as.effective_scopes()
+    assert "secrets:read" in service.container.run_as.effective_scopes()
+    assert "project/*" not in service.container.run_as.effective_scopes()
 
 
 def test_container_run_as_rejects_legacy_string() -> None:
