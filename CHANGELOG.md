@@ -1,5 +1,5 @@
 ## [0.61.0]
-- Room toolkit service annotations configure per-invocation scripting memory and time limits. The default memory limit is 64 KiB.
+- Room toolkit service annotations configure per-invocation scripting memory and time limits. The default memory limit is 256 MiB.
 - Service `run_as` defaults to the account's project permissions. Use `scopes: "*"` to select that behavior explicitly or supply a list to limit the credential.
 - Redesigned the interactive project-creation wizard to group related Python, JavaScript, TypeScript, React, .NET, and Dart/Flutter templates and preview the actual generated project documentation.
 

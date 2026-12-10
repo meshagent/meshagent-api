@@ -865,7 +865,8 @@ class ToolkitExecutionLimits(NamedTuple):
         cls, annotations: dict[str, str] | None
     ) -> "ToolkitExecutionLimits":
         annotations = annotations or {}
-        memory_limit = 64 * 1024
+        max_memory = 256 * 1024 * 1024
+        memory_limit = max_memory
         timeout = 120
         if (value := annotations.get(ANNOTATION_SCRIPTING_MEMORY_LIMIT)) is not None:
             match = re.fullmatch(
@@ -875,9 +876,9 @@ class ToolkitExecutionLimits(NamedTuple):
                 amount, unit = match.groups()
                 power = {"k": 1, "m": 2}.get((unit or "b")[0], 0)
                 memory_limit = int(amount) * 1024**power
-            if match is None or not 1 <= memory_limit <= 64 * 1024 * 1024:
+            if match is None or not 1 <= memory_limit <= max_memory:
                 raise ValueError(
-                    f"{ANNOTATION_SCRIPTING_MEMORY_LIMIT} must be between 1 byte and 64 MiB"
+                    f"{ANNOTATION_SCRIPTING_MEMORY_LIMIT} must be between 1 byte and 256 MiB"
                 )
         if (value := annotations.get(ANNOTATION_SCRIPTING_TIMEOUT)) is not None:
             match = re.fullmatch(r"([0-9]+)\s*s?", value.strip().lower())

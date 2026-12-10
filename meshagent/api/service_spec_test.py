@@ -63,20 +63,20 @@ toolkit:
     payload = service.model_dump(mode="json", exclude_none=True)
     assert ServiceSpec.model_validate(payload) == service
     assert ToolkitExecutionLimits.from_annotations(service.metadata.annotations) == (
-        65536,
+        256 * 1024 * 1024,
         120,
     )
     payload["metadata"]["annotations"] = {
-        ANNOTATION_SCRIPTING_MEMORY_LIMIT: "64MB",
+        ANNOTATION_SCRIPTING_MEMORY_LIMIT: "256MB",
         ANNOTATION_SCRIPTING_TIMEOUT: "15s",
     }
     configured = ServiceSpec.model_validate(payload)
     assert ToolkitExecutionLimits.from_annotations(configured.metadata.annotations) == (
-        64 * 1024 * 1024,
+        256 * 1024 * 1024,
         15,
     )
     for key, value in [
-        (ANNOTATION_SCRIPTING_MEMORY_LIMIT, "65MiB"),
+        (ANNOTATION_SCRIPTING_MEMORY_LIMIT, "257MiB"),
         (ANNOTATION_SCRIPTING_MEMORY_LIMIT, "0"),
         (ANNOTATION_SCRIPTING_TIMEOUT, "121s"),
         (ANNOTATION_SCRIPTING_TIMEOUT, "0"),
