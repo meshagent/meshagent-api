@@ -1,3 +1,8 @@
+## [0.61.1]
+- Added wildcard and effective-scope handling for service-account `run_as` credentials.
+- Added authenticated MeshAgent toolkit connections with canonical base-path validation.
+- Added toolkit scripting execution-limit annotations for memory and timeout configuration.
+
 ## [0.61.0]
 - Room toolkit service annotations configure per-invocation scripting memory and time limits. The default memory limit is 256 MiB.
 - Service `run_as` defaults to the account's project permissions. Use `scopes: "*"` to select that behavior explicitly or supply a list to limit the credential.
