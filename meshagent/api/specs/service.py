@@ -312,6 +312,7 @@ ANNOTATION_SQLITE_L0_RETENTION = "meshagent.sqlite.l0-retention"
 ANNOTATION_SQLITE_POLL_INTERVAL = "meshagent.sqlite.poll-interval"
 ANNOTATION_SQLITE_CACHE_SIZE_MB = "meshagent.sqlite.cache-size-mb"
 ANNOTATION_SQLITE_COMPACTION_LEVELS = "meshagent.sqlite.compaction-levels"
+ANNOTATION_ROOM_POOL = "meshagent.room.pool"
 ANNOTATION_ROOM_MAX_RUNTIME_SECONDS = "meshagent.room.max-runtime-seconds"
 ANNOTATION_ROOM_EMPTY_ROOM_TIMEOUT = "meshagent.room.empty-room-timeout"
 

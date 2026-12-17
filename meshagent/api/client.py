@@ -267,6 +267,8 @@ ProjectRole = Literal[
     "room_creator",
     "room_inventory",
     "room_manager",
+    "room_pool_manager",
+    "network_admin",
     "session_inventory",
     "agent_creator",
     "agent_inventory",
