@@ -5,7 +5,14 @@ from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import jsonschema
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
 from referencing.jsonschema import DRAFT202012
 
 
@@ -485,12 +492,39 @@ class ManagedAgentSpec(BaseModel):
     llm_delegation: ManagedAgentLlmDelegation = "optional"
     thread_isolation: ManagedAgentThreadIsolation = "global"
     instructions: str | None = None
+    skill_root: str | None = None
     toolkits: list[ManagedToolkit] | None = None
     tools: list[ManagedAgentPythonTool] = Field(default_factory=list)
     connections: dict[str, ManagedAgentHttpConnection] = Field(default_factory=dict)
     environment: list[ManagedAgentEnvironmentVariable] = Field(default_factory=list)
     output_modalities: list[str] | None = None
     store: bool = True
+
+    @model_serializer(mode="wrap")
+    def serialize(self, handler):
+        result = handler(self)
+        if self.skill_root is None:
+            result.pop("skill_root", None)
+        return result
+
+    @field_validator("skill_root")
+    @classmethod
+    def validate_skill_root(cls, value: str | None) -> str | None:
+        if value is not None and (
+            any(
+                char in "\\:" or ord(char) < 32 or 127 <= ord(char) <= 159
+                for char in value
+            )
+            or any(
+                part in {"", ".", "..", ".meshagent-directory", ".meshagent-multipart"}
+                or part.startswith(".meshagent-upload-")
+                for part in value.split("/")
+            )
+        ):
+            raise ValueError(
+                "skill_root must be a relative directory inside the agent's Files"
+            )
+        return value
 
     @field_validator("tools")
     @classmethod
